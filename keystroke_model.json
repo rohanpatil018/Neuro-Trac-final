@@ -1,0 +1,61 @@
+{
+  "model_name": "LogisticRegression",
+  "experimental": true,
+  "feature_names": [
+    "hold_median_ms",
+    "hold_sd_ms",
+    "gap_median_ms",
+    "gap_sd_ms",
+    "keys_per_sec",
+    "backspace_rate"
+  ],
+  "scaler_mean": [
+    114.53836206897198,
+    57.278430317050045,
+    391.7443965517201,
+    422.79757854974986,
+    1.9011246650846696,
+    0.02244322148720241
+  ],
+  "scaler_scale": [
+    37.115230839216295,
+    19.47884190488703,
+    210.7846921758611,
+    110.55189390110228,
+    0.9655144504325559,
+    0.0212171630331594
+  ],
+  "coefficients": [
+    0.6773707511911464,
+    0.6940654396694975,
+    0.04754875995547174,
+    -1.1551918895358058,
+    -1.003211494815596,
+    -0.18452935649954338
+  ],
+  "intercept": 0.03973093161041313,
+  "best_params": {
+    "clf__C": 10.0
+  },
+  "contribution_method": "linear_log_odds",
+  "contribution_note": "Linear feature contributions in log-odds (coef * scaled_x). These are NOT exact SHAP values.",
+  "nested_cv_metrics": {
+    "auc_mean": 0.7391175491175492,
+    "auc_std": 0.10381202002687541,
+    "auc_min": 0.548076923076923,
+    "auc_max": 0.8333333333333333,
+    "sensitivity_mean": 0.6428821178821179,
+    "sensitivity_std": 0.06444371468407974,
+    "specificity_mean": 0.7192424242424242,
+    "specificity_std": 0.1618431486811319,
+    "f1_mean": 0.6788461538461538,
+    "f1_std": 0.04798709556977669,
+    "pooled_oof_auc": 0.7455357142857144
+  },
+  "dataset": {
+    "recordings": 116,
+    "people": 85,
+    "positive_recordings": 60,
+    "negative_recordings": 56
+  }
+}

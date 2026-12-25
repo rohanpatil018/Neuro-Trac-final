@@ -2,6 +2,8 @@ import type {
   ForgotPasswordPayload,
   LoginPayload,
   RegisterPayload,
+  ResearcherSendCodeResponse,
+  ResearcherVerifyCodePayload,
   ResetPasswordPayload,
   TokenResponse,
   UserPublic,
@@ -16,6 +18,20 @@ export async function login(payload: LoginPayload): Promise<TokenResponse> {
 
 export async function register(payload: RegisterPayload): Promise<TokenResponse> {
   const { data } = await http.post<TokenResponse>('/api/auth/register', payload)
+  return data
+}
+
+export async function sendResearcherCode(email: string): Promise<ResearcherSendCodeResponse> {
+  const { data } = await http.post<ResearcherSendCodeResponse>('/api/auth/researcher/send-code', {
+    email,
+  })
+  return data
+}
+
+export async function verifyResearcherCode(
+  payload: ResearcherVerifyCodePayload,
+): Promise<TokenResponse> {
+  const { data } = await http.post<TokenResponse>('/api/auth/researcher/verify-code', payload)
   return data
 }
 

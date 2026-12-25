@@ -37,8 +37,26 @@ def get_jwt_expire_minutes() -> int:
     return int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
 
 
-def get_researcher_invite_code() -> str:
-    return os.getenv("RESEARCHER_INVITE_CODE", "").strip()
+def get_researcher_allowed_emails() -> set[str]:
+    raw = os.getenv("RESEARCHER_ALLOWED_EMAILS", "")
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+
+def get_smtp_settings() -> dict[str, str | int | bool]:
+    host = os.getenv("SMTP_HOST", "").strip()
+    port = int(os.getenv("SMTP_PORT", "587"))
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    sender = os.getenv("SMTP_FROM", "").strip() or user
+    use_tls = os.getenv("SMTP_USE_TLS", "true").strip().lower() in ("1", "true", "yes")
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "sender": sender,
+        "use_tls": use_tls,
+    }
 
 
 def get_media_storage_dir() -> Path:

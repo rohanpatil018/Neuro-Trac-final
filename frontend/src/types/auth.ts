@@ -22,7 +22,16 @@ export interface RegisterPayload {
   email: string
   password: string
   role?: BackendRole
-  invite_code?: string
+}
+
+export interface ResearcherSendCodeResponse {
+  message: string
+}
+
+export interface ResearcherVerifyCodePayload {
+  email: string
+  password: string
+  code: string
 }
 
 export interface ForgotPasswordPayload {

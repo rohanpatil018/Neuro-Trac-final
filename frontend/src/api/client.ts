@@ -10,7 +10,13 @@ import type {
   TypingPayload,
   UserPublic,
 } from '../types/api'
-import { getMe, login, register } from './auth.service'
+import {
+  getMe,
+  login,
+  register,
+  sendResearcherCode as sendCode,
+  verifyResearcherCode as verifyCode,
+} from './auth.service'
 import { submitEyes } from './eyes.service'
 import { http } from './http'
 import { deleteParticipant as removeParticipant } from './participants.service'
@@ -27,14 +33,24 @@ export async function registerUser(
   email: string,
   password: string,
   role: Role = 'participant',
-  inviteCode?: string,
 ): Promise<TokenResponse> {
   return register({
     email,
     password,
     role: role === 'admin' ? 'participant' : role,
-    invite_code: inviteCode || undefined,
   })
+}
+
+export async function sendResearcherCode(email: string): Promise<{ message: string }> {
+  return sendCode(email)
+}
+
+export async function verifyResearcherCode(
+  email: string,
+  password: string,
+  code: string,
+): Promise<TokenResponse> {
+  return verifyCode({ email, password, code })
 }
 
 export async function loginUser(email: string, password: string): Promise<TokenResponse> {

@@ -23,6 +23,8 @@ vi.mock('./api/client', async () => {
     ...actual,
     loginUser: vi.fn(),
     registerUser: vi.fn(),
+    sendResearcherCode: vi.fn(),
+    verifyResearcherCode: vi.fn(),
     submitTyping: vi.fn(),
     submitMedia: vi.fn(),
     fetchReport: vi.fn(),
@@ -165,6 +167,10 @@ describe('NeuroTrace frontend', () => {
       errorMessage: null,
     })
     vi.mocked(apiClient.loginUser).mockResolvedValue(participantToken)
+    vi.mocked(apiClient.sendResearcherCode).mockResolvedValue({
+      message: 'If this email is approved for researcher access, a 6-digit verification code has been sent.',
+    })
+    vi.mocked(apiClient.verifyResearcherCode).mockResolvedValue(researcherToken)
     vi.mocked(apiClient.fetchReport).mockResolvedValue(buildingReport)
     vi.mocked(apiClient.fetchQualityReport).mockResolvedValue(sampleQuality)
     vi.mocked(apiClient.fetchParticipants).mockResolvedValue(sampleParticipants)
@@ -174,19 +180,28 @@ describe('NeuroTrace frontend', () => {
     vi.mocked(apiClient.deleteParticipant).mockResolvedValue({ deleted: 'P001' })
   })
 
-  it('redirects unauthenticated users to /login and shows invite code only for researcher role', async () => {
+  it('redirects unauthenticated users to /login and shows email OTP only for researcher role', async () => {
     const user = userEvent.setup()
     render(<App />)
 
     expect(await screen.findAllByRole('button', { name: /^sign in$/i })).toHaveLength(2)
     await user.click(screen.getByRole('button', { name: /^register$/i }))
-    expect(screen.queryByLabelText(/researcher invite code/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /send code/i })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/invite code/i)).not.toBeInTheDocument()
 
     await user.selectOptions(screen.getByLabelText(/account role/i), 'researcher')
-    expect(screen.getByLabelText(/researcher invite code/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send code/i })).toBeInTheDocument()
+    expect(screen.getByLabelText(/6-digit verification code/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/invite code/i)).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText(/email/i), 'doc@example.org')
+    await user.click(screen.getByRole('button', { name: /send code/i }))
+    await waitFor(() => {
+      expect(apiClient.sendResearcherCode).toHaveBeenCalledWith('doc@example.org')
+    })
 
     await user.selectOptions(screen.getByLabelText(/account role/i), 'participant')
-    expect(screen.queryByLabelText(/researcher invite code/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /send code/i })).not.toBeInTheDocument()
   })
 
   it('shows baseline progress (2/5) and measured features while building, and submits typing', async () => {

@@ -126,7 +126,20 @@ class RegisterRequest(BaseModel):
     email: str
     password: str = Field(min_length=8)
     role: Role = "participant"
-    invite_code: str | None = None
+
+
+class ResearcherSendCodeRequest(BaseModel):
+    email: str
+
+
+class ResearcherSendCodeResponse(BaseModel):
+    message: str
+
+
+class ResearcherVerifyCodeRequest(BaseModel):
+    email: str
+    password: str = Field(min_length=8)
+    code: str = Field(min_length=6, max_length=6)
 
 
 class LoginRequest(BaseModel):

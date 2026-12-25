@@ -8,12 +8,22 @@ interface AuthFormValues {
   email: string
   password: string
   role: 'participant' | 'researcher'
-  inviteCode: string
+  code: string
 }
 
 export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'register' }) {
-  const { token, user, loadingAuth, login, register, setFeedback } = useSessionStore()
+  const {
+    token,
+    user,
+    loadingAuth,
+    login,
+    register,
+    requestResearcherCode,
+    verifyAndRegisterResearcher,
+    setFeedback,
+  } = useSessionStore()
   const [mode, setMode] = useState<'login' | 'register'>(initialMode)
+  const [codeSent, setCodeSent] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -21,9 +31,11 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'r
     register: field,
     handleSubmit,
     watch,
+    trigger,
+    getValues,
     formState: { errors },
   } = useForm<AuthFormValues>({
-    defaultValues: { email: '', password: '', role: 'participant', inviteCode: '' },
+    defaultValues: { email: '', password: '', role: 'participant', code: '' },
   })
 
   const selectedRole = watch('role')
@@ -35,16 +47,24 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'r
     return <Navigate to={target} replace />
   }
 
+  async function handleSendCode() {
+    const valid = await trigger('email')
+    if (!valid) return
+    const ok = await requestResearcherCode(getValues('email'))
+    if (ok) {
+      setCodeSent(true)
+    }
+  }
+
   async function onSubmit(values: AuthFormValues) {
-    const ok =
-      mode === 'login'
-        ? await login(values.email, values.password)
-        : await register(
-            values.email,
-            values.password,
-            values.role,
-            values.role === 'researcher' ? values.inviteCode : undefined,
-          )
+    let ok = false
+    if (mode === 'login') {
+      ok = await login(values.email, values.password)
+    } else if (values.role === 'researcher') {
+      ok = await verifyAndRegisterResearcher(values.email, values.password, values.code)
+    } else {
+      ok = await register(values.email, values.password, 'participant')
+    }
     if (ok) {
       const signedInUser = useSessionStore.getState().user
       const fallback = signedInUser?.role === 'researcher' ? '/researcher' : '/'
@@ -56,8 +76,11 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'r
 
   function switchMode(next: 'login' | 'register') {
     setMode(next)
+    setCodeSent(false)
     setFeedback(null, null)
   }
+
+  const isResearcherRegister = mode === 'register' && selectedRole === 'researcher'
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#f4f6f9] px-4 py-10">
@@ -114,6 +137,63 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'r
               {errors.email && <p className="mt-1 text-xs text-rose-700">{errors.email.message}</p>}
             </div>
 
+            {mode === 'register' && (
+              <div>
+                <label htmlFor="auth-role" className="mb-1 block text-xs font-medium text-slate-700 uppercase">
+                  Account role
+                </label>
+                <select
+                  id="auth-role"
+                  className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-navy-700 focus:ring-2 focus:ring-navy-200 focus:outline-none"
+                  {...field('role')}
+                >
+                  <option value="participant">Participant</option>
+                  <option value="researcher">Researcher</option>
+                </select>
+              </div>
+            )}
+
+            {isResearcherRegister && (
+              <div className="space-y-3 rounded-lg border border-navy-200 bg-navy-50/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-700">
+                    Researcher signup requires email verification (10-minute single-use code).
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loadingAuth}
+                    onClick={() => void handleSendCode()}
+                    className="min-h-[34px] rounded-md border border-navy-700 bg-white px-3 py-1 text-xs font-medium text-navy-900 hover:bg-navy-50 disabled:opacity-50"
+                  >
+                    {codeSent ? 'Resend code' : 'Send code'}
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-code"
+                    className="mb-1 block text-xs font-medium text-slate-700 uppercase"
+                  >
+                    6-digit verification code
+                  </label>
+                  <input
+                    id="auth-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="123456"
+                    className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm tracking-widest text-slate-900 placeholder:text-slate-400 focus:border-navy-700 focus:ring-2 focus:ring-navy-200 focus:outline-none"
+                    {...field('code', {
+                      required: 'Verification code is required',
+                      pattern: { value: /^\d{6}$/, message: 'Enter the 6-digit code' },
+                    })}
+                  />
+                  {errors.code && <p className="mt-1 text-xs text-rose-700">{errors.code.message}</p>}
+                </div>
+              </div>
+            )}
+
             <div>
               <label htmlFor="auth-password" className="mb-1 block text-xs font-medium text-slate-700 uppercase">
                 Password
@@ -132,54 +212,18 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'r
               {errors.password && <p className="mt-1 text-xs text-rose-700">{errors.password.message}</p>}
             </div>
 
-            {mode === 'register' && (
-              <>
-                <div>
-                  <label htmlFor="auth-role" className="mb-1 block text-xs font-medium text-slate-700 uppercase">
-                    Account role
-                  </label>
-                  <select
-                    id="auth-role"
-                    className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-navy-700 focus:ring-2 focus:ring-navy-200 focus:outline-none"
-                    {...field('role')}
-                  >
-                    <option value="participant">Participant</option>
-                    <option value="researcher">Researcher</option>
-                  </select>
-                </div>
-
-                {selectedRole === 'researcher' && (
-                  <div>
-                    <label
-                      htmlFor="auth-invite"
-                      className="mb-1 block text-xs font-medium text-slate-700 uppercase"
-                    >
-                      Researcher invite code
-                    </label>
-                    <input
-                      id="auth-invite"
-                      type="password"
-                      autoComplete="off"
-                      placeholder="Required for researcher accounts"
-                      className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-700 focus:ring-2 focus:ring-navy-200 focus:outline-none"
-                      {...field('inviteCode', {
-                        required: 'Invite code is required for researcher accounts',
-                      })}
-                    />
-                    {errors.inviteCode && (
-                      <p className="mt-1 text-xs text-rose-700">{errors.inviteCode.message}</p>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-
             <button
               type="submit"
               disabled={loadingAuth}
               className="min-h-[42px] w-full rounded-lg bg-navy-900 px-4 py-2 text-sm font-medium text-white hover:bg-navy-800 disabled:opacity-50"
             >
-              {loadingAuth ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
+              {loadingAuth
+                ? 'Please wait…'
+                : mode === 'login'
+                  ? 'Sign in'
+                  : isResearcherRegister
+                    ? 'Verify & create account'
+                    : 'Create account'}
             </button>
           </form>
         </div>

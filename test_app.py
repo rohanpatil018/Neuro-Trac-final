@@ -22,24 +22,34 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 import app
 from backend.database import get_session_factory, init_db
-from backend.models import ConsentRecord, QualityLog, SessionRecord
+from backend.models import ConsentRecord, QualityLog, ResearcherOTP, SessionRecord, User
 from backend.modules import eyes, keystroke, speech
 from backend.rate_limit import reset_rate_limiter
+from backend.routers import auth as auth_router
 from backend.routers.analysis import _read_body_limited
 
 SAMPLE_TEXT = "i went to the market and bought fruit. " * 9
+_SENT_OTPS: dict[str, list[str]] = {}
+
+
+def _install_email_mock():
+    _SENT_OTPS.clear()
+    auth_router.send_researcher_otp_email = lambda email, code: _SENT_OTPS.setdefault(email, []).append(code)
 
 
 def make_client(store_media: bool = False):
     reset_rate_limiter()
+    _install_email_mock()
     tmp = tempfile.mkdtemp()
     os.environ["SQLITE_PATH"] = os.path.join(tmp, "t.db")
     os.environ["JWT_SECRET"] = "test-secret-for-unit-tests-only-1234567890"
-    os.environ["RESEARCHER_INVITE_CODE"] = "invite-123"
+    os.environ["RESEARCHER_ALLOWED_EMAILS"] = "res@example.org,exp_r@example.org,pr_r@example.org,json_r@example.org,otp_ok@example.org"
     os.environ["MEDIA_STORAGE_DIR"] = os.path.join(tmp, "storage")
     os.environ["STORE_MEDIA"] = "true" if store_media else "false"
     os.environ["LOGIN_RATE_LIMIT_MAX"] = "10"
     os.environ["LOGIN_RATE_LIMIT_WINDOW_SEC"] = "60"
+    os.environ["OTP_RESEND_MAX"] = "3"
+    os.environ["OTP_RESEND_WINDOW_SEC"] = "300"
     os.environ.pop("DATABASE_URL", None)
     init_db()
     return TestClient(app.app), tmp
@@ -61,11 +71,18 @@ def _pdf_text(pdf_bytes: bytes) -> str:
     return "\n".join(chunks)
 
 
-def register_and_auth(c: TestClient, email: str, role: str = "participant", invite_code: str | None = None):
-    body = {"email": email, "password": "password123", "role": role}
-    if invite_code is not None:
-        body["invite_code"] = invite_code
-    r = c.post("/api/auth/register", json=body)
+def register_and_auth(c: TestClient, email: str, role: str = "participant"):
+    if role == "researcher":
+        send_resp = c.post("/api/auth/researcher/send-code", json={"email": email})
+        assert send_resp.status_code == 200, send_resp.text
+        code = _SENT_OTPS[email][-1]
+        r = c.post(
+            "/api/auth/researcher/verify-code",
+            json={"email": email, "password": "password123", "code": code},
+        )
+        assert r.status_code == 201, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+    r = c.post("/api/auth/register", json={"email": email, "password": "password123", "role": "participant"})
     assert r.status_code == 201, r.text
     token = r.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -111,13 +128,13 @@ def test_core_flow_with_jwt_and_contract():
 
     p1 = register_and_auth(c, "p1@example.org", "participant")
     p2 = register_and_auth(c, "p2@example.org", "participant")
-    # Bad invite code blocked for researcher registration
+    # Direct researcher signup via /api/auth/register is blocked (requires email OTP)
     bad_res = c.post(
         "/api/auth/register",
-        json={"email": "bad@example.org", "password": "password123", "role": "researcher", "invite_code": "wrong"},
+        json={"email": "bad@example.org", "password": "password123", "role": "researcher"},
     )
     assert bad_res.status_code == 403
-    researcher = register_and_auth(c, "res@example.org", "researcher", invite_code="invite-123")
+    researcher = register_and_auth(c, "res@example.org", "researcher")
 
     # Login via JSON and OAuth2 form /token
     assert c.post("/api/auth/login", json={"email": "p1@example.org", "password": "password123"}).status_code == 200
@@ -321,8 +338,79 @@ def test_alembic_migrates_legacy_s_table():
         assert rows[0].version == "0.1.0"
         assert rows[0].prompt_id is None
         assert json.loads(rows[0].quality_json)["ok"] is True
-        # Ensure 0002_add_quality_logs and 0003_add_prompt_id migrations ran
+        # Ensure 0002, 0003, and 0004 migrations ran
         assert db.scalars(select(QualityLog)).all() == []
+        assert db.scalars(select(ResearcherOTP)).all() == []
+
+
+def test_researcher_email_otp_flow():
+    import time
+
+    c, _ = make_client()
+    # Unapproved email: same neutral message, no email sent, no DB row
+    r_unapproved = c.post("/api/auth/researcher/send-code", json={"email": "stranger@example.org"})
+    r_approved = c.post("/api/auth/researcher/send-code", json={"email": "otp_ok@example.org"})
+    assert r_unapproved.status_code == 200 and r_approved.status_code == 200
+    assert r_unapproved.json() == r_approved.json()
+    assert "stranger@example.org" not in _SENT_OTPS
+    assert len(_SENT_OTPS["otp_ok@example.org"]) == 1
+    code = _SENT_OTPS["otp_ok@example.org"][0]
+    assert code.isdigit() and len(code) == 6
+
+    # Only a hash is stored (never plaintext code)
+    with get_session_factory()() as db:
+        assert db.scalars(select(ResearcherOTP).where(ResearcherOTP.email == "stranger@example.org")).all() == []
+        otp = db.scalar(select(ResearcherOTP).where(ResearcherOTP.email == "otp_ok@example.org"))
+        assert otp is not None and code not in otp.code_hash and otp.code_hash.startswith("scrypt$")
+        assert db.scalar(select(User).where(User.email == "otp_ok@example.org")) is None
+
+    # Resend rate limiting (applies identically to unapproved emails too)
+    assert c.post("/api/auth/researcher/send-code", json={"email": "stranger@example.org"}).status_code == 200
+    assert c.post("/api/auth/researcher/send-code", json={"email": "stranger@example.org"}).status_code == 200
+    rl = c.post("/api/auth/researcher/send-code", json={"email": "stranger@example.org"})
+    assert rl.status_code == 429 and "Retry-After" in rl.headers
+
+    # 5 wrong attempts invalidate the OTP (even correct code fails afterwards)
+    for _ in range(5):
+        bad = c.post(
+            "/api/auth/researcher/verify-code",
+            json={"email": "otp_ok@example.org", "password": "password123", "code": "000000" if code != "000000" else "999999"},
+        )
+        assert bad.status_code == 400
+    locked = c.post(
+        "/api/auth/researcher/verify-code",
+        json={"email": "otp_ok@example.org", "password": "password123", "code": code},
+    )
+    assert locked.status_code == 400
+
+    # Expired OTP rejected
+    reset_rate_limiter()
+    assert c.post("/api/auth/researcher/send-code", json={"email": "otp_ok@example.org"}).status_code == 200
+    exp_code = _SENT_OTPS["otp_ok@example.org"][-1]
+    with get_session_factory()() as db:
+        otp = db.scalar(select(ResearcherOTP).where(ResearcherOTP.email == "otp_ok@example.org", ResearcherOTP.used.is_(False)))
+        assert otp is not None
+        otp.expires_at = time.time() - 1
+        db.commit()
+    assert c.post(
+        "/api/auth/researcher/verify-code",
+        json={"email": "otp_ok@example.org", "password": "password123", "code": exp_code},
+    ).status_code == 400
+
+    # Valid OTP creates researcher account; single-use prevents replay
+    reset_rate_limiter()
+    assert c.post("/api/auth/researcher/send-code", json={"email": "otp_ok@example.org"}).status_code == 200
+    good_code = _SENT_OTPS["otp_ok@example.org"][-1]
+    ok = c.post(
+        "/api/auth/researcher/verify-code",
+        json={"email": "otp_ok@example.org", "password": "password123", "code": good_code},
+    )
+    assert ok.status_code == 201 and ok.json()["user"]["role"] == "researcher"
+    replay = c.post(
+        "/api/auth/researcher/verify-code",
+        json={"email": "otp_ok@example.org", "password": "password123", "code": good_code},
+    )
+    assert replay.status_code == 400
 
 
 def test_prompt_id_persisted_and_returned():
@@ -330,7 +418,7 @@ def test_prompt_id_persisted_and_returned():
 
     c, _ = make_client()
     p1 = register_and_auth(c, "pr_p@example.org", "participant")
-    res = register_and_auth(c, "pr_r@example.org", "researcher", invite_code="invite-123")
+    res = register_and_auth(c, "pr_r@example.org", "researcher")
 
     t = typing(c, p1, 100, participant="pr1", prompt_id="typing_day")
     assert t.status_code == 200 and t.json()["prompt_id"] == "typing_day"
@@ -375,7 +463,7 @@ def test_login_rate_limit():
 def test_experimental_model_unavailable_and_available():
     c, _ = make_client()
     p1 = register_and_auth(c, "exp_p@example.org", "participant")
-    res = register_and_auth(c, "exp_r@example.org", "researcher", invite_code="invite-123")
+    res = register_and_auth(c, "exp_r@example.org", "researcher")
     typing(c, p1, 100, participant="exp1")
 
     # Wrong role blocked
@@ -460,7 +548,7 @@ def test_json_logistic_inference_math():
         # API check: researcher-only endpoint returns matching pure-NumPy math
         c, _ = make_client()
         p1 = register_and_auth(c, "json_p@example.org", "participant")
-        res = register_and_auth(c, "json_r@example.org", "researcher", invite_code="invite-123")
+        res = register_and_auth(c, "json_r@example.org", "researcher")
         typing(c, p1, 100, participant="j1")
         assert c.get("/api/researcher/experimental/j1", headers=p1).status_code == 403
         api_out = c.get("/api/researcher/experimental/j1", headers=res)
@@ -589,6 +677,7 @@ if __name__ == "__main__":
     test_index_served_from_other_cwd()
     test_streaming_upload_limit()
     test_alembic_migrates_legacy_s_table()
+    test_researcher_email_otp_flow()
     test_prompt_id_persisted_and_returned()
     test_login_rate_limit()
     test_experimental_model_unavailable_and_available()

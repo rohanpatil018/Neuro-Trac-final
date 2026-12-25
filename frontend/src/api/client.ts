@@ -1,0 +1,74 @@
+import type {
+  DeleteResponse,
+  ReportResponse,
+  Role,
+  SessionResult,
+  TokenResponse,
+  TypingPayload,
+  UserPublic,
+} from '../types/api'
+import { getMe, login, register } from './auth.service'
+import { submitEyes } from './eyes.service'
+import { deleteParticipant as removeParticipant } from './participants.service'
+import { fetchReport as getReport } from './reports.service'
+import { submitSpeech } from './speech.service'
+import { submitText } from './text.service'
+
+export { extractErrorMessage } from './http'
+
+/**
+ * Compatibility facade preserving the Phase 2/3 client API for existing pages and tests.
+ */
+export async function registerUser(
+  email: string,
+  password: string,
+  role: Role = 'participant',
+  inviteCode?: string,
+): Promise<TokenResponse> {
+  return register({
+    email,
+    password,
+    role: role === 'admin' ? 'participant' : role,
+    invite_code: inviteCode || undefined,
+  })
+}
+
+export async function loginUser(email: string, password: string): Promise<TokenResponse> {
+  return login({ email, password })
+}
+
+export async function fetchCurrentUser(token: string): Promise<UserPublic> {
+  return getMe(token)
+}
+
+export async function submitTyping(payload: TypingPayload, token: string | null): Promise<SessionResult> {
+  return submitText(payload, token)
+}
+
+export async function submitMedia(
+  module: 'speech' | 'eyes',
+  participant: string,
+  consent: boolean,
+  body: ArrayBuffer | Blob,
+  token: string | null,
+): Promise<SessionResult> {
+  if (module === 'speech') {
+    if (body instanceof Blob) {
+      return submitSpeech(participant, consent, await body.arrayBuffer(), token)
+    }
+    return submitSpeech(participant, consent, body, token)
+  }
+  const blob = body instanceof Blob ? body : new Blob([body], { type: 'video/webm' })
+  return submitEyes(participant, consent, blob, token)
+}
+
+export async function fetchReport(participant: string, token: string | null): Promise<ReportResponse> {
+  return getReport(participant, token)
+}
+
+export async function deleteParticipant(
+  participant: string,
+  token: string | null,
+): Promise<DeleteResponse> {
+  return removeParticipant(participant, token)
+}

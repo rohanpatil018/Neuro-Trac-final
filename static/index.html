@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NeuroTrace</title>
+<style>body{font:16px sans-serif;max-width:720px;margin:auto;padding:16px}section{border:1px solid #bbb;border-radius:8px;padding:12px;margin:12px 0}button{min-height:40px}textarea,video,svg{width:100%}</style>
+<h1>NeuroTrace</h1><p>Research prototype. Not a diagnosis.</p>
+<label>Access key <input id="k" type="password"></label> <label>Participant ID <input id="p" value="P001"></label> <label><input type="checkbox" id="c"> Consent given</label>
+<section><h2>1. Speech (30 s)</h2><p>Describe the room around you.</p><button id="sb">Record</button></section>
+<section><h2>2. Eyes (30 s)</h2><video id="v" muted playsinline hidden></video><button id="eb">Record</button></section>
+<section><h2>3. Typing</h2><textarea id="t" rows="6" aria-label="Describe your day, 50 words or more" placeholder="Describe your day (50+ words)"></textarea><button id="tb">Analyse</button></section>
+<p id="m" role="status"></p>
+<section><h2>Results</h2><button id="rb">Refresh</button> <button id="db">Delete participant data</button><div id="o"></div></section>
+<script>
+const api=(u,o={})=>fetch(u,{...o,headers:{...o.headers,"x-key":k.value}});
+const q=()=>`participant=${encodeURIComponent(p.value)}&consent=${c.checked}`, wait=s=>new Promise(r=>setTimeout(r,s*1000));
+async function send(url,opt){m.textContent="Analysing…";const r=await api(url,opt),d=await r.json();
+ m.textContent=r.ok?d.module+": "+d.status:(typeof d.detail=="string"?d.detail:"Invalid input");if(r.ok)show();return r.ok}
+async function record(btn,fn){if(!c.checked){m.textContent="Tick consent first";return}btn.disabled=true;m.textContent="Recording for 30 seconds…";
+ try{await fn()}catch(e){m.textContent="Error: "+e.message}btn.disabled=false}
+sb.onclick=()=>record(sb,async()=>{
+ const s=await navigator.mediaDevices.getUserMedia({audio:true}),a=new AudioContext(),n=a.createScriptProcessor(4096,1,1),parts=[];
+ n.onaudioprocess=e=>parts.push(e.inputBuffer.getChannelData(0).slice());a.createMediaStreamSource(s).connect(n);n.connect(a.destination);
+ await wait(30);n.disconnect();s.getTracks().forEach(x=>x.stop());
+ const len=parts.length*4096,b=new DataView(new ArrayBuffer(44+len*2)),w=(o,x)=>[...x].forEach((ch,i)=>b.setUint8(o+i,ch.charCodeAt(0)));
+ w(0,"RIFF");b.setUint32(4,36+len*2,true);w(8,"WAVEfmt ");[[16,16,4],[20,1,2],[22,1,2],[24,a.sampleRate,4],[28,a.sampleRate*2,4],[32,2,2],[34,16,2]].forEach(([o,x,z])=>z==4?b.setUint32(o,x,true):b.setUint16(o,x,true));
+ w(36,"data");b.setUint32(40,len*2,true);let o=44;parts.forEach(f=>f.forEach(x=>{b.setInt16(o,Math.max(-1,Math.min(1,x))*32767,true);o+=2}));
+ a.close();await send("/api/speech?"+q(),{method:"POST",body:b.buffer})});
+eb.onclick=()=>record(eb,async()=>{
+ const s=await navigator.mediaDevices.getUserMedia({video:true}),r=new MediaRecorder(s,{mimeType:"video/webm"}),parts=[];
+ v.srcObject=s;v.hidden=false;v.play();r.ondataavailable=e=>parts.push(e.data);r.start();await wait(30);
+ await new Promise(d=>{r.onstop=d;r.stop()});s.getTracks().forEach(x=>x.stop());v.hidden=true;
+ await send("/api/eyes?"+q(),{method:"POST",body:new Blob(parts)})});
+let keys=[],down={},start=0;
+t.onpaste=e=>e.preventDefault();
+t.onkeydown=e=>{if(e.repeat)return;start=start||performance.now();down[e.code]=performance.now()};
+t.onkeyup=e=>{if(down[e.code]){keys.push([down[e.code],performance.now(),+(e.key==="Backspace")]);delete down[e.code]}};
+tb.onclick=async()=>{if(await send("/api/text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({participant:p.value,consent:c.checked,text:t.value,keys,seconds:keys.length?(keys.at(-1)[1]-start)/1000:0})})){t.value="";keys=[];start=0}};
+async function show(){const d=await(await api("/api/report/"+encodeURIComponent(p.value))).json();o.textContent="";
+ const add=(tag,x)=>{const e=document.createElement(tag);e.textContent=x;o.append(e);return e};
+ add("h3",`Overall: ${d.overall??"–"} (${d.status}, ${d.modules_used}/3 modules)`);d.explanation.forEach(x=>add("p",x));
+ for(const k of["speech","eyes","text"]){const h=d.history.filter(x=>x.module==k);if(!h.length)continue;
+  const s=h.map(x=>x.score??0),top=Math.max(4,...s);const last=h.at(-1);if(last.why.length){add("h4",k+": why this score");last.why.forEach(w=>{add("p",`${w.feature}: now ${w.value}, usual ${w.usual}, z ${w.z}, ${w.share_pct}% of score`);add("div","").innerHTML=`<div style="height:8px;background:#0b6e69;width:${Number(w.share_pct)}%"></div>`})}
+  add("p",k+" score by session ("+s.join(", ")+")");
+  add("div","").innerHTML=`<svg viewBox="0 0 300 60" aria-hidden="true"><polyline fill="none" stroke="#0b6e69" stroke-width="2" points="${s.map((y,i)=>`${i*300/Math.max(1,s.length-1)},${58-y/top*56}`)}"/></svg>`;
+  const x=h.at(-1);if(x.persistent.length)add("p","Persistent in 2 sessions: "+x.persistent.join(", "))}}
+rb.onclick=show;
+db.onclick=async()=>{await api("/api/participant/"+encodeURIComponent(p.value),{method:"DELETE"});show()};
+</script>

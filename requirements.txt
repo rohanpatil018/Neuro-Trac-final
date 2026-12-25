@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+numpy
+mediapipe
+opencv-contrib-python
+psycopg[binary]
+sqlalchemy>=2.0
+alembic>=1.13
+pyjwt>=2.8
+python-dotenv>=1.0
+python-multipart>=0.0.9

@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD}"}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 3s, retries: 10}
+  web:
+    build: .
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      APP_KEY: "${APP_KEY:?set APP_KEY}"
+      DATABASE_URL: "postgresql://postgres:${DB_PASSWORD}@db/postgres"
+    depends_on: {db: {condition: service_healthy}}
+volumes: {pg: {}}

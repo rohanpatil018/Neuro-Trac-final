@@ -1,0 +1,300 @@
+import asyncio
+import importlib
+import io
+import json
+import os
+import random
+import sqlite3
+import sys
+import tempfile
+import wave
+from types import SimpleNamespace
+from typing import Any, cast
+import cv2
+import numpy as np
+from alembic import command
+from alembic.config import Config
+from fastapi import HTTPException, Request
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+import app
+from backend.database import get_session_factory, init_db
+from backend.models import ConsentRecord, SessionRecord
+from backend.modules import eyes, keystroke, speech
+from backend.routers.analysis import _read_body_limited
+
+SAMPLE_TEXT = "i went to the market and bought fruit. " * 9
+
+
+def make_client(store_media: bool = False):
+    tmp = tempfile.mkdtemp()
+    os.environ["SQLITE_PATH"] = os.path.join(tmp, "t.db")
+    os.environ["JWT_SECRET"] = "test-secret-for-unit-tests-only-1234567890"
+    os.environ["RESEARCHER_INVITE_CODE"] = "invite-123"
+    os.environ["MEDIA_STORAGE_DIR"] = os.path.join(tmp, "storage")
+    os.environ["STORE_MEDIA"] = "true" if store_media else "false"
+    os.environ.pop("DATABASE_URL", None)
+    init_db()
+    return TestClient(app.app), tmp
+
+
+def register_and_auth(c: TestClient, email: str, role: str = "participant", invite_code: str | None = None):
+    body = {"email": email, "password": "password123", "role": role}
+    if invite_code is not None:
+        body["invite_code"] = invite_code
+    r = c.post("/api/auth/register", json=body)
+    assert r.status_code == 201, r.text
+    token = r.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def typing(c: TestClient, headers: dict, hold, participant="a", consent=True, step=200, count=300):
+    k = [[i * step, i * step + hold + random.uniform(-5, 5), 0] for i in range(count)]
+    return c.post(
+        "/api/text",
+        headers=headers,
+        json={"participant": participant, "consent": consent, "text": SAMPLE_TEXT, "keys": k, "seconds": 60},
+    )
+
+
+def wav(sec, channels=1, sampwidth=2):
+    sr = 16000
+    t = np.arange(sr * sec) / sr
+    x = 0.4 * np.sin(2 * np.pi * 150 * t) * ((t % 2) < 1.5)
+    if channels > 1:
+        x = np.column_stack([x] * channels).ravel()
+    if sampwidth == 1:
+        raw = ((x + 1.0) * 127.5).clip(0, 255).astype(np.uint8).tobytes()
+    elif sampwidth == 2:
+        raw = (x * 32767).astype(np.int16).tobytes()
+    elif sampwidth == 3:
+        vals = (x * 8388607).astype("<i4").tobytes()
+        raw = b"".join(vals[i : i + 3] for i in range(0, len(vals), 4))
+    else:
+        raise ValueError(f"Unsupported sample width in helper: {sampwidth}")
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(sampwidth)
+        w.setframerate(sr)
+        w.writeframes(raw)
+    return b.getvalue()
+
+
+def test_core_flow_with_jwt_and_contract():
+    c, tmp = make_client(store_media=True)
+    # Unauthenticated requests must fail with 401
+    assert c.get("/api/report/a").status_code == 401
+    assert c.get("/api/health").status_code == 200
+
+    p1 = register_and_auth(c, "p1@example.org", "participant")
+    p2 = register_and_auth(c, "p2@example.org", "participant")
+    # Bad invite code blocked for researcher registration
+    bad_res = c.post(
+        "/api/auth/register",
+        json={"email": "bad@example.org", "password": "password123", "role": "researcher", "invite_code": "wrong"},
+    )
+    assert bad_res.status_code == 403
+    researcher = register_and_auth(c, "res@example.org", "researcher", invite_code="invite-123")
+
+    # Login via JSON and OAuth2 form /token
+    assert c.post("/api/auth/login", json={"email": "p1@example.org", "password": "password123"}).status_code == 200
+    assert c.post("/api/auth/login", json={"email": "p1@example.org", "password": "wrong"}).status_code == 401
+    tok_form = c.post("/api/auth/token", data={"username": "p1@example.org", "password": "password123"})
+    assert tok_form.status_code == 200 and tok_form.json()["token_type"] == "bearer"
+    assert c.get("/api/auth/me", headers=p1).json()["role"] == "participant"
+
+    # Consent enforcement
+    assert typing(c, p1, 100, consent=False).status_code == 403
+
+    # First 5 baseline sessions
+    for _ in range(5):
+        resp = typing(c, p1, 100)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["score"] is None
+        assert data["quality"] == {"ok": True, "reasons": []}
+        assert data["version"] == keystroke.VERSION
+
+    usual = typing(c, p1, 100).json()
+    assert usual["score"] < 2 and usual["status"] == "usual"
+
+    typing(c, p1, 300)
+    r = typing(c, p1, 300).json()
+    assert "hold_median_ms" in r["persistent"], r
+    assert r["why"][0]["feature"] == "hold_median_ms" and abs(sum(w["points"] for w in r["why"]) - r["score"]) < 0.1
+
+    # Speech + local artifact storage
+    sr = c.post("/api/speech?participant=a&consent=true", headers=p1, content=wav(20))
+    assert sr.status_code == 200, sr.text
+    f = sr.json()["features"]
+    assert abs(f["pitch_median_hz"] - 150) < 5 and abs(f["pause_ratio"] - 0.25) < 0.03, f
+    assert sr.json()["version"] == speech.VERSION and sr.json()["quality"]["ok"] is True
+    stored_files = os.listdir(os.path.join(tmp, "storage"))
+    assert len(stored_files) == 1 and stored_files[0].endswith(".wav")
+
+    assert c.post("/api/speech?participant=a&consent=true", headers=p1, content=b"x").status_code == 422
+
+    # Eyes rejection on all-black video
+    p = os.path.join(tempfile.mkdtemp(), "b.webm")
+    w = cv2.VideoWriter(p, cv2.VideoWriter_fourcc(*"VP80"), 30, (320, 240))
+    for _ in range(180):
+        w.write(np.zeros((240, 320, 3), np.uint8))
+    w.release()
+    with open(p, "rb") as fp:
+        er = c.post("/api/eyes?participant=a&consent=true", headers=p1, content=fp.read())
+    assert er.status_code == 422, er.text
+    print("eyes rejection:", er.json()["detail"])
+
+    # Participant isolation vs researcher access
+    assert c.get("/api/report/a", headers=p2).status_code == 403
+    assert c.delete("/api/participant/a", headers=p2).status_code == 403
+    assert c.get("/api/report/a", headers=researcher).json()["modules_used"] == 1
+
+    # Consent records persisted
+    with get_session_factory()() as db:
+        consents = db.scalars(select(ConsentRecord).where(ConsentRecord.participant_id == "a")).all()
+        assert len(consents) >= 1 and all(rec.given for rec in consents)
+
+    # Delete removes DB rows AND local artifact files
+    assert c.delete("/api/participant/a", headers=p1).status_code == 200
+    assert c.get("/api/report/a", headers=p1).json()["history"] == []
+    assert os.listdir(os.path.join(tmp, "storage")) == []
+
+
+def test_module_output_contract_directly():
+    bad_text = keystroke.extract("too short", [], 0)
+    assert bad_text["module"] == "text" and bad_text["version"] == keystroke.VERSION
+    assert bad_text["quality"]["ok"] is False and bad_text["quality"]["reasons"]
+    assert all(v is None for v in bad_text["features"].values())
+
+    bad_speech = speech.extract(b"not-a-wav")
+    assert bad_speech["module"] == "speech" and bad_speech["version"] == speech.VERSION
+    assert bad_speech["quality"]["ok"] is False and bad_speech["quality"]["reasons"]
+    assert all(v is None for v in bad_speech["features"].values())
+
+    bad_eyes = eyes.extract(b"not-a-video")
+    assert bad_eyes["module"] == "eyes" and bad_eyes["version"] == eyes.VERSION
+    assert bad_eyes["quality"]["ok"] is False and bad_eyes["quality"]["reasons"]
+    assert all(v is None for v in bad_eyes["features"].values())
+
+
+def test_empty_hold_and_gap_rejected():
+    c, _ = make_client()
+    headers = register_and_auth(c, "empty@example.org")
+    r = typing(c, headers, hold=1500, step=200, count=250)
+    assert r.status_code == 422, r.text
+    r = typing(c, headers, hold=100, step=4000, count=250)
+    assert r.status_code == 422, r.text
+
+
+def test_reject_non_mono_16bit_wav():
+    c, _ = make_client()
+    headers = register_and_auth(c, "wav@example.org")
+    for channels, sampwidth in [(2, 2), (1, 1), (1, 3)]:
+        r = c.post(
+            "/api/speech?participant=a&consent=true",
+            headers=headers,
+            content=wav(20, channels=channels, sampwidth=sampwidth),
+        )
+        assert r.status_code == 422, (channels, sampwidth, r.status_code, r.text)
+        assert "mono 16-bit" in r.json()["detail"]
+
+
+def test_index_served_from_other_cwd():
+    c, _ = make_client()
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(tempfile.mkdtemp())
+        r = c.get("/")
+        assert r.status_code == 200, r.text
+        assert "<title>NeuroTrace</title>" in r.text
+    finally:
+        os.chdir(old_cwd)
+
+
+def test_streaming_upload_limit():
+    class FakeRequest:
+        async def stream(self):
+            yield b"a" * 600
+            yield b"b" * 600
+
+    try:
+        asyncio.run(_read_body_limited(cast(Request, FakeRequest()), max_bytes=1000))
+        raise AssertionError("Expected HTTPException(413)")
+    except HTTPException as exc:
+        assert exc.status_code == 413
+
+
+def test_alembic_migrates_legacy_s_table():
+    db_path = os.path.join(tempfile.mkdtemp(), "legacy.db")
+    con = sqlite3.connect(db_path)
+    with con:
+        con.execute("CREATE TABLE s(id integer primary key, pid text, module text, ts double precision, f text, r text)")
+        con.execute(
+            "INSERT INTO s(pid, module, ts, f, r) VALUES(?,?,?,?,?)",
+            (
+                "LEGACY1",
+                "text",
+                1700000000.0,
+                json.dumps({"hold_median_ms": 110.0}),
+                json.dumps({"status": "building baseline (1/5)", "z": {}, "score": None, "persistent": [], "why": []}),
+            ),
+        )
+    con.close()
+
+    os.environ["SQLITE_PATH"] = db_path
+    os.environ.pop("DATABASE_URL", None)
+    cfg = Config(os.path.join(os.path.dirname(os.path.abspath(__file__)), "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.replace(os.sep, '/')}")
+    command.upgrade(cfg, "head")
+
+    with get_session_factory()() as db:
+        rows = db.scalars(select(SessionRecord).where(SessionRecord.pid == "LEGACY1")).all()
+        assert len(rows) == 1
+        assert json.loads(rows[0].features_json)["hold_median_ms"] == 110.0
+        assert rows[0].version == "0.1.0"
+        assert json.loads(rows[0].quality_json)["ok"] is True
+
+
+def test_mediapipe_receives_real_timestamps():
+    eye_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eye_module", "src")
+    if eye_src not in sys.path:
+        sys.path.insert(0, eye_src)
+    eye_capture_model = importlib.import_module("eye_capture_model")
+    face_detector = importlib.import_module("face_detector")
+
+    seen = []
+    det: Any = object.__new__(face_detector.FaceDetector)
+    det._frame_index = 0
+    det._last_timestamp_ms = -1
+    det._landmarker = SimpleNamespace(
+        detect_for_video=lambda mp_img, ts_ms: (seen.append(ts_ms), SimpleNamespace(face_landmarks=[]))[1]
+    )
+    frame = np.zeros((4, 4, 3), np.uint8)
+    det.detect(frame, timestamp_ms=0)
+    det.detect(frame, timestamp_ms=67)
+    det.detect(frame, timestamp_ms=133)
+    det.detect(frame, timestamp_ms=100)  # non-monotonic -> bumped to 134
+    assert seen == [0, 67, 133, 134], seen
+
+    forwarded = []
+    model: Any = object.__new__(eye_capture_model.EyeCaptureModel)
+    model._detector = SimpleNamespace(detect=lambda f, timestamp_ms=None: (forwarded.append(timestamp_ms), None)[1])
+    model._total_frame_count = 0
+    model._valid_frame_count = 0
+    model.process_frame(frame, 1.25)
+    model.process_frame(frame, 1.317)
+    assert forwarded == [1250, 1317], forwarded
+
+
+if __name__ == "__main__":
+    test_core_flow_with_jwt_and_contract()
+    test_module_output_contract_directly()
+    test_empty_hold_and_gap_rejected()
+    test_reject_non_mono_16bit_wav()
+    test_index_served_from_other_cwd()
+    test_streaming_upload_limit()
+    test_alembic_migrates_legacy_s_table()
+    test_mediapipe_receives_real_timestamps()
+    print("ALL TESTS PASSED")

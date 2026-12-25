@@ -1,5 +1,6 @@
 import type {
   DeleteResponse,
+  ExperimentalModelResponse,
   ParticipantsResponse,
   QualityReportResponse,
   ReportResponse,
@@ -92,4 +93,32 @@ export async function fetchParticipants(token: string | null): Promise<Participa
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined
   const { data } = await http.get<ParticipantsResponse>('/api/participants', { headers })
   return data
+}
+
+export async function fetchExperimentalPrediction(
+  participant: string,
+  token: string | null,
+): Promise<ExperimentalModelResponse> {
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+  const { data } = await http.get<ExperimentalModelResponse>(
+    `/api/researcher/experimental/${encodeURIComponent(participant)}`,
+    { headers },
+  )
+  return data
+}
+
+export async function downloadReportPdf(participant: string, token: string | null): Promise<void> {
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+  const response = await http.get<Blob>(`/api/report/${encodeURIComponent(participant)}/pdf`, {
+    headers,
+    responseType: 'blob',
+  })
+  const url = URL.createObjectURL(response.data)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `neurotrace_${participant.replace(/[^A-Za-z0-9_-]/g, '_') || 'participant'}.pdf`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }

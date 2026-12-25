@@ -86,3 +86,22 @@ export interface ParticipantSummaryItem {
 export interface ParticipantsResponse {
   participants: ParticipantSummaryItem[]
 }
+
+export interface ExperimentalShapItem {
+  feature: string
+  value: number
+  shap_value: number
+  direction: 'increases' | 'decreases'
+}
+
+export interface ExperimentalModelResponse {
+  available: boolean
+  experimental: boolean
+  label: string
+  status: string
+  reason: string | null
+  model_name: string | null
+  probability: number | null
+  shap: ExperimentalShapItem[]
+  note: string
+}

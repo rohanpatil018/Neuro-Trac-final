@@ -85,6 +85,25 @@ class ParticipantsResponse(BaseModel):
     participants: list[ParticipantSummaryItem]
 
 
+class ExperimentalShapItem(BaseModel):
+    feature: str
+    value: float
+    shap_value: float
+    direction: Literal["increases", "decreases"]
+
+
+class ExperimentalModelResponse(BaseModel):
+    available: bool
+    experimental: bool = True
+    label: str = "experimental"
+    status: str
+    reason: str | None = None
+    model_name: str | None = None
+    probability: float | None = None
+    shap: list[ExperimentalShapItem] = Field(default_factory=list)
+    note: str
+
+
 class TypingRequest(BaseModel):
     participant: str
     consent: bool

@@ -1,12 +1,13 @@
 import secrets
 from typing import cast
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from backend.config import get_researcher_invite_code
 from backend.database import get_db
 from backend.models import User
+from backend.rate_limit import enforce_login_rate_limit
 from backend.schemas import LoginRequest, RegisterRequest, Role, TokenResponse, UserPublic
 from backend.security import create_access_token, get_current_user, hash_password, verify_password
 
@@ -44,8 +45,9 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenRe
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
+def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)) -> TokenResponse:
     email = payload.email.strip().lower()
+    enforce_login_rate_limit(request, email)
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -54,10 +56,12 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
 
 @router.post("/token", response_model=TokenResponse)
 def oauth2_token(
+    request: Request,
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ) -> TokenResponse:
     email = form.username.strip().lower()
+    enforce_login_rate_limit(request, email)
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(form.password, user.password_hash):
         raise HTTPException(

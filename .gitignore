@@ -13,6 +13,7 @@ __pycache__/
 *.sqlite
 *.sqlite3
 storage/
+data/
 
 # Node / Vite
 frontend/node_modules/

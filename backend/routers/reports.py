@@ -1,14 +1,19 @@
 import json
+import re
 from collections.abc import Sequence
 from typing import cast
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from backend.core.baseline import label
 from backend.database import get_db
+from backend.ml import predict_keystroke_experimental
 from backend.models import ConsentRecord, QualityLog, SessionRecord, User
+from backend.pdf_report import build_report_pdf
 from backend.schemas import (
     DeleteResponse,
+    ExperimentalModelResponse,
     HistoryItem,
     ModuleName,
     ParticipantSummaryItem,
@@ -151,6 +156,53 @@ def get_quality_report(
         accepted=accepted,
         rejected=rejected,
         items=items,
+    )
+
+
+def _latest_text_features(rows: Sequence[SessionRecord]) -> dict[str, float | None] | None:
+    text_rows = [row for row in rows if row.module == "text"]
+    if not text_rows:
+        return None
+    return json.loads(text_rows[-1].features_json)
+
+
+@router.get("/researcher/experimental/{pid}", response_model=ExperimentalModelResponse)
+def get_experimental_prediction(
+    pid: str,
+    _user: User = Depends(require_role("researcher")),
+    db: Session = Depends(get_db),
+) -> ExperimentalModelResponse:
+    rows = db.scalars(
+        select(SessionRecord).where(SessionRecord.pid == pid).order_by(SessionRecord.id)
+    ).all()
+    result = predict_keystroke_experimental(_latest_text_features(rows))
+    return ExperimentalModelResponse(**result)
+
+
+@router.get("/report/{pid}/pdf")
+def download_report_pdf(
+    pid: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    report_obj = get_report(pid=pid, user=user, db=db)
+    experimental = None
+    if user.role == "researcher":
+        rows = db.scalars(
+            select(SessionRecord).where(SessionRecord.pid == pid).order_by(SessionRecord.id)
+        ).all()
+        experimental = predict_keystroke_experimental(_latest_text_features(rows))
+    pdf_bytes = build_report_pdf(
+        participant_id=pid,
+        role=user.role,
+        report=report_obj.model_dump(),
+        experimental=experimental,
+    )
+    safe_pid = re.sub(r"[^A-Za-z0-9_-]", "_", pid) or "participant"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="neurotrace_{safe_pid}.pdf"'},
     )
 
 

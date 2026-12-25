@@ -1,13 +1,16 @@
 import asyncio
+import base64
 import importlib
 import io
 import json
 import os
 import random
+import re
 import sqlite3
 import sys
 import tempfile
 import wave
+import zlib
 from types import SimpleNamespace
 from typing import Any, cast
 import cv2
@@ -21,21 +24,41 @@ import app
 from backend.database import get_session_factory, init_db
 from backend.models import ConsentRecord, QualityLog, SessionRecord
 from backend.modules import eyes, keystroke, speech
+from backend.rate_limit import reset_rate_limiter
 from backend.routers.analysis import _read_body_limited
 
 SAMPLE_TEXT = "i went to the market and bought fruit. " * 9
 
 
 def make_client(store_media: bool = False):
+    reset_rate_limiter()
     tmp = tempfile.mkdtemp()
     os.environ["SQLITE_PATH"] = os.path.join(tmp, "t.db")
     os.environ["JWT_SECRET"] = "test-secret-for-unit-tests-only-1234567890"
     os.environ["RESEARCHER_INVITE_CODE"] = "invite-123"
     os.environ["MEDIA_STORAGE_DIR"] = os.path.join(tmp, "storage")
     os.environ["STORE_MEDIA"] = "true" if store_media else "false"
+    os.environ["LOGIN_RATE_LIMIT_MAX"] = "10"
+    os.environ["LOGIN_RATE_LIMIT_WINDOW_SEC"] = "60"
     os.environ.pop("DATABASE_URL", None)
     init_db()
     return TestClient(app.app), tmp
+
+
+def _pdf_text(pdf_bytes: bytes) -> str:
+    chunks = [pdf_bytes.decode("latin-1", errors="ignore")]
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream", pdf_bytes, re.S):
+        raw = match.group(1).strip()
+        a85_input = raw if raw.startswith(b"<~") else b"<~" + raw
+        try:
+            decoded = base64.a85decode(a85_input, adobe=True)
+        except ValueError:
+            decoded = raw
+        try:
+            chunks.append(zlib.decompress(decoded).decode("latin-1", errors="ignore"))
+        except zlib.error:
+            pass
+    return "\n".join(chunks)
 
 
 def register_and_auth(c: TestClient, email: str, role: str = "participant", invite_code: str | None = None):
@@ -104,8 +127,10 @@ def test_core_flow_with_jwt_and_contract():
     assert tok_form.status_code == 200 and tok_form.json()["token_type"] == "bearer"
     assert c.get("/api/auth/me", headers=p1).json()["role"] == "participant"
 
-    # Consent enforcement
+    # Consent enforcement across all 3 modules
     assert typing(c, p1, 100, consent=False).status_code == 403
+    assert c.post("/api/speech?participant=a&consent=false", headers=p1, content=b"x").status_code == 403
+    assert c.post("/api/eyes?participant=a&consent=false", headers=p1, content=b"x").status_code == 403
 
     # First 5 baseline sessions
     for _ in range(5):
@@ -146,12 +171,30 @@ def test_core_flow_with_jwt_and_contract():
     assert er.status_code == 422, er.text
     print("eyes rejection:", er.json()["detail"])
 
-    # Participant isolation vs researcher access
+    # Participant isolation vs researcher access (including wrong role + PDF + experimental)
     assert c.get("/api/report/a", headers=p2).status_code == 403
+    assert c.get("/api/report/a/pdf", headers=p2).status_code == 403
     assert c.get("/api/quality/a", headers=p2).status_code == 403
     assert c.delete("/api/participant/a", headers=p2).status_code == 403
     assert c.get("/api/participants", headers=p1).status_code == 403
+    assert c.get("/api/researcher/experimental/a", headers=p1).status_code == 403
     assert c.get("/api/report/a", headers=researcher).json()["modules_used"] == 1
+
+    # PDF reports: plain language for participant; features + z-scores for researcher
+    p_pdf = c.get("/api/report/a/pdf", headers=p1)
+    assert p_pdf.status_code == 200 and p_pdf.headers["content-type"] == "application/pdf"
+    assert p_pdf.content.startswith(b"%PDF-")
+    p_txt = _pdf_text(p_pdf.content)
+    assert "Plain-language explanation" in p_txt
+    assert "Researcher details" not in p_txt
+    assert "Experimental keystroke classifier" not in p_txt
+
+    r_pdf = c.get("/api/report/a/pdf", headers=researcher)
+    assert r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF-")
+    r_txt = _pdf_text(r_pdf.content)
+    assert "Researcher details" in r_txt
+    assert "z-score" in r_txt
+    assert "Experimental keystroke classifier" in r_txt
 
     # Quality log records accepted and rejected samples (no rejected files stored)
     qr = c.get("/api/quality/a", headers=p1)
@@ -282,6 +325,115 @@ def test_alembic_migrates_legacy_s_table():
         assert db.scalars(select(QualityLog)).all() == []
 
 
+def test_login_rate_limit():
+    c, _ = make_client()
+    os.environ["LOGIN_RATE_LIMIT_MAX"] = "3"
+    os.environ["LOGIN_RATE_LIMIT_WINDOW_SEC"] = "60"
+    register_and_auth(c, "rl@example.org")
+    for _ in range(3):
+        r = c.post("/api/auth/login", json={"email": "rl@example.org", "password": "wrong"})
+        assert r.status_code == 401
+    blocked = c.post("/api/auth/login", json={"email": "rl@example.org", "password": "wrong"})
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+
+
+def test_experimental_model_unavailable_and_available():
+    c, _ = make_client()
+    p1 = register_and_auth(c, "exp_p@example.org", "participant")
+    res = register_and_auth(c, "exp_r@example.org", "researcher", invite_code="invite-123")
+    typing(c, p1, 100, participant="exp1")
+
+    # Wrong role blocked
+    assert c.get("/api/researcher/experimental/exp1", headers=p1).status_code == 403
+
+    # Missing model -> "not available"
+    old_path = os.environ.get("KEYSTROKE_MODEL_PATH")
+    os.environ["KEYSTROKE_MODEL_PATH"] = os.path.join(tempfile.mkdtemp(), "missing.joblib")
+    try:
+        r_missing = c.get("/api/researcher/experimental/exp1", headers=res)
+        assert r_missing.status_code == 200
+        body = r_missing.json()
+        assert body["available"] is False and body["status"] == "not available" and body["experimental"] is True
+    finally:
+        if old_path is None:
+            os.environ.pop("KEYSTROKE_MODEL_PATH", None)
+        else:
+            os.environ["KEYSTROKE_MODEL_PATH"] = old_path
+
+    # If trained model exists in repo, verify real probability + SHAP output
+    repo_model = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keystroke_model.joblib")
+    if os.path.isfile(repo_model):
+        r_ok = c.get("/api/researcher/experimental/exp1", headers=res)
+        assert r_ok.status_code == 200, r_ok.text
+        body = r_ok.json()
+        assert body["available"] is True and body["experimental"] is True
+        assert 0.0 <= body["probability"] <= 1.0
+        assert len(body["shap"]) == len(keystroke.TIMING_FEATURE_NAMES)
+
+
+def test_six_sessions_and_rejected_excluded_from_baseline():
+    from backend.modules import eyes as eyes_mod
+
+    c, _ = make_client()
+    p1 = register_and_auth(c, "six@example.org", "participant")
+
+    # Text: 5 good + 2 rejected interleaved + 6th good -> 6th scored
+    for i in range(5):
+        if i == 2:
+            assert typing(c, p1, 1500, participant="s6", step=200, count=250).status_code == 422
+            assert c.post("/api/text", headers=p1, json={"participant": "s6", "consent": True, "text": "short", "keys": [], "seconds": 1}).status_code == 422
+        assert typing(c, p1, 100, participant="s6").json()["score"] is None
+    sixth_text = typing(c, p1, 100, participant="s6").json()
+    assert sixth_text["score"] is not None and sixth_text["score"] < 2
+
+    # Speech: 5 good + 1 rejected invalid WAV interleaved + 6th good -> 6th scored
+    good_wav = wav(16)
+    for i in range(5):
+        if i == 1:
+            assert c.post("/api/speech?participant=s6&consent=true", headers=p1, content=b"bad").status_code == 422
+        assert c.post("/api/speech?participant=s6&consent=true", headers=p1, content=good_wav).json()["score"] is None
+    sixth_speech = c.post("/api/speech?participant=s6&consent=true", headers=p1, content=good_wav).json()
+    assert sixth_speech["score"] is not None and sixth_speech["score"] < 2
+
+    # Eyes: 5 good (stubbed extractor since no real-face video fixture) + 1 rejected + 6th good -> 6th scored
+    orig_extract = eyes_mod.extract
+    call_n = {"i": 0}
+
+    def fake_eyes(_data):
+        call_n["i"] += 1
+        if call_n["i"] == 3:
+            return {"module": "eyes", "version": eyes_mod.VERSION, "features": {k: None for k in eyes_mod.FEATURE_NAMES}, "quality": {"ok": False, "reasons": ["simulated low quality"]}}
+        return {
+            "module": "eyes",
+            "version": eyes_mod.VERSION,
+            "features": {"blink_rate_per_min": 16.0, "blink_duration_ms": 150.0, "eye_openness": 0.28, "center_gaze_pct": 85.0},
+            "quality": {"ok": True, "reasons": []},
+        }
+
+    eyes_mod.extract = fake_eyes
+    try:
+        good_count = 0
+        while good_count < 5:
+            resp = c.post("/api/eyes?participant=s6&consent=true", headers=p1, content=b"stub")
+            if resp.status_code == 200:
+                assert resp.json()["score"] is None
+                good_count += 1
+            else:
+                assert resp.status_code == 422
+        sixth_eyes = c.post("/api/eyes?participant=s6&consent=true", headers=p1, content=b"stub").json()
+        assert sixth_eyes["score"] is not None and sixth_eyes["score"] < 2
+    finally:
+        eyes_mod.extract = orig_extract
+
+    rep = c.get("/api/report/s6", headers=p1).json()
+    assert rep["modules_used"] == 3
+    assert len(rep["history"]) == 18  # 6 per module, none of the 4 rejected included
+
+    qual = c.get("/api/quality/s6", headers=p1).json()
+    assert qual["accepted"] == 18 and qual["rejected"] == 4
+
+
 def test_mediapipe_receives_real_timestamps():
     eye_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eye_module", "src")
     if eye_src not in sys.path:
@@ -321,5 +473,8 @@ if __name__ == "__main__":
     test_index_served_from_other_cwd()
     test_streaming_upload_limit()
     test_alembic_migrates_legacy_s_table()
+    test_login_rate_limit()
+    test_experimental_model_unavailable_and_available()
+    test_six_sessions_and_rejected_excluded_from_baseline()
     test_mediapipe_receives_real_timestamps()
     print("ALL TESTS PASSED")

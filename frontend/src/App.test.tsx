@@ -5,6 +5,7 @@ import * as apiClient from './api/client'
 import { App } from './App'
 import { useSessionStore } from './store/sessionStore'
 import type {
+  ExperimentalModelResponse,
   ParticipantsResponse,
   QualityReportResponse,
   ReportResponse,
@@ -27,6 +28,8 @@ vi.mock('./api/client', async () => {
     fetchReport: vi.fn(),
     fetchQualityReport: vi.fn(),
     fetchParticipants: vi.fn(),
+    fetchExperimentalPrediction: vi.fn(),
+    downloadReportPdf: vi.fn(),
     deleteParticipant: vi.fn(),
   }
 })
@@ -128,6 +131,20 @@ const sampleParticipants: ParticipantsResponse = {
   ],
 }
 
+const sampleExperimental: ExperimentalModelResponse = {
+  available: true,
+  experimental: true,
+  label: 'experimental',
+  status: 'experimental',
+  reason: null,
+  model_name: 'LogisticRegression',
+  probability: 0.62,
+  shap: [
+    { feature: 'hold_median_ms', value: 120, shap_value: 0.31, direction: 'increases' },
+  ],
+  note: 'Experimental research classifier output only.',
+}
+
 describe('NeuroTrace frontend', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -148,6 +165,8 @@ describe('NeuroTrace frontend', () => {
     vi.mocked(apiClient.fetchReport).mockResolvedValue(buildingReport)
     vi.mocked(apiClient.fetchQualityReport).mockResolvedValue(sampleQuality)
     vi.mocked(apiClient.fetchParticipants).mockResolvedValue(sampleParticipants)
+    vi.mocked(apiClient.fetchExperimentalPrediction).mockResolvedValue(sampleExperimental)
+    vi.mocked(apiClient.downloadReportPdf).mockResolvedValue()
     vi.mocked(apiClient.submitTyping).mockResolvedValue(sampleTypingResult)
     vi.mocked(apiClient.deleteParticipant).mockResolvedValue({ deleted: 'P001' })
   })
@@ -234,9 +253,38 @@ describe('NeuroTrace frontend', () => {
     render(<App />)
 
     expect(await screen.findByText('P009')).toBeInTheDocument()
+    expect(screen.getByText('62.0%')).toBeInTheDocument()
+    expect(screen.getByText('+0.31')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^results$/i }))
     await waitFor(() => {
       expect(useSessionStore.getState().participant).toBe('P009')
+    })
+  })
+
+  it('shows not available when no experimental model exists and downloads PDF on /results', async () => {
+    const user = userEvent.setup()
+    vi.mocked(apiClient.fetchExperimentalPrediction).mockResolvedValueOnce({
+      available: false,
+      experimental: true,
+      label: 'experimental',
+      status: 'not available',
+      reason: 'not available: no trained keystroke model found',
+      model_name: null,
+      probability: null,
+      shap: [],
+      note: 'Experimental only.',
+    })
+    useSessionStore.setState({ token: researcherToken.access_token, user: researcherToken.user })
+    window.history.pushState({}, '', '/researcher')
+    const { unmount } = render(<App />)
+    expect(await screen.findByText(/^not available$/i)).toBeInTheDocument()
+    unmount()
+
+    window.history.pushState({}, '', '/results')
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /download pdf/i }))
+    await waitFor(() => {
+      expect(apiClient.downloadReportPdf).toHaveBeenCalledWith('P001', researcherToken.access_token)
     })
   })
 

@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Download } from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -11,6 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { downloadReportPdf, extractErrorMessage } from '../api/client'
 import { BaselineProgressCard } from '../components/BaselineProgressCard'
 import { useSessionStore } from '../store/sessionStore'
 import {
@@ -21,13 +23,26 @@ import {
 } from '../utils/format'
 
 export function ResultsPage() {
-  const { token, participant, report, loadingReport, loadReport } = useSessionStore()
+  const { token, participant, report, loadingReport, loadReport, setFeedback } = useSessionStore()
+  const [pdfBusy, setPdfBusy] = useState(false)
 
   useEffect(() => {
     if (token && participant.trim()) {
       void loadReport()
     }
   }, [token, participant, loadReport])
+
+  async function handleDownloadPdf() {
+    if (!token || !participant.trim()) return
+    setPdfBusy(true)
+    try {
+      await downloadReportPdf(participant.trim(), token)
+    } catch (err) {
+      setFeedback(null, extractErrorMessage(err))
+    } finally {
+      setPdfBusy(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -38,14 +53,25 @@ export function ResultsPage() {
             Baseline uses the first 5 good sessions per module. Scores are descriptive, not diagnostic.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadReport()}
-          disabled={loadingReport || !token || !participant.trim()}
-          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {loadingReport ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleDownloadPdf()}
+            disabled={pdfBusy || !token || !participant.trim()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-navy-900 px-4 py-2 text-sm font-medium text-white hover:bg-navy-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            {pdfBusy ? 'Generating PDF…' : 'Download PDF'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadReport()}
+            disabled={loadingReport || !token || !participant.trim()}
+            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {loadingReport ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       {report && (

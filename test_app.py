@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 import app
 from backend.database import get_session_factory, init_db
-from backend.models import ConsentRecord, SessionRecord
+from backend.models import ConsentRecord, QualityLog, SessionRecord
 from backend.modules import eyes, keystroke, speech
 from backend.routers.analysis import _read_body_limited
 
@@ -148,18 +148,41 @@ def test_core_flow_with_jwt_and_contract():
 
     # Participant isolation vs researcher access
     assert c.get("/api/report/a", headers=p2).status_code == 403
+    assert c.get("/api/quality/a", headers=p2).status_code == 403
     assert c.delete("/api/participant/a", headers=p2).status_code == 403
+    assert c.get("/api/participants", headers=p1).status_code == 403
     assert c.get("/api/report/a", headers=researcher).json()["modules_used"] == 1
+
+    # Quality log records accepted and rejected samples (no rejected files stored)
+    qr = c.get("/api/quality/a", headers=p1)
+    assert qr.status_code == 200, qr.text
+    qdata = qr.json()
+    assert qdata["accepted"] == 9  # 8 text + 1 speech
+    assert qdata["rejected"] == 2  # 1 bad speech + 1 black eyes video
+    assert any("WAV" in r for item in qdata["items"] if not item["ok"] for r in item["reasons"])
+    assert any("usable frames" in r for item in qdata["items"] if not item["ok"] for r in item["reasons"])
+    assert len(os.listdir(os.path.join(tmp, "storage"))) == 1  # only the accepted WAV was saved
+
+    # Researcher participants directory
+    pr = c.get("/api/participants", headers=researcher)
+    assert pr.status_code == 200, pr.text
+    plist = pr.json()["participants"]
+    assert len(plist) == 1 and plist[0]["participant_id"] == "a"
+    assert plist[0]["session_count"] == 9 and plist[0]["accepted_count"] == 9 and plist[0]["rejected_count"] == 2
+    assert plist[0]["modules_present"] == ["speech", "text"]
 
     # Consent records persisted
     with get_session_factory()() as db:
         consents = db.scalars(select(ConsentRecord).where(ConsentRecord.participant_id == "a")).all()
         assert len(consents) >= 1 and all(rec.given for rec in consents)
 
-    # Delete removes DB rows AND local artifact files
+    # Delete removes DB rows (including quality logs) AND local artifact files
     assert c.delete("/api/participant/a", headers=p1).status_code == 200
     assert c.get("/api/report/a", headers=p1).json()["history"] == []
+    assert c.get("/api/quality/a", headers=p1).json()["total"] == 0
     assert os.listdir(os.path.join(tmp, "storage")) == []
+    with get_session_factory()() as db:
+        assert db.scalars(select(QualityLog).where(QualityLog.pid == "a")).all() == []
 
 
 def test_module_output_contract_directly():
@@ -255,6 +278,8 @@ def test_alembic_migrates_legacy_s_table():
         assert json.loads(rows[0].features_json)["hold_median_ms"] == 110.0
         assert rows[0].version == "0.1.0"
         assert json.loads(rows[0].quality_json)["ok"] is True
+        # Ensure 0002_add_quality_logs migration ran as well
+        assert db.scalars(select(QualityLog)).all() == []
 
 
 def test_mediapipe_receives_real_timestamps():

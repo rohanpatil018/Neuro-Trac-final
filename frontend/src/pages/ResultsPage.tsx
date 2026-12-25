@@ -11,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { BaselineProgressCard } from '../components/BaselineProgressCard'
 import { useSessionStore } from '../store/sessionStore'
 import {
   formatFeatureName,
@@ -34,7 +35,7 @@ export function ResultsPage() {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Results for {participant || '—'}</h2>
           <p className="text-sm text-slate-600">
-            Baseline uses the first 5 sessions per module. Scores are descriptive, not diagnostic.
+            Baseline uses the first 5 good sessions per module. Scores are descriptive, not diagnostic.
           </p>
         </div>
         <button
@@ -47,18 +48,12 @@ export function ResultsPage() {
         </button>
       </div>
 
-      {!token && (
-        <section className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-          Sign in above to view results for this participant ID.
-        </section>
-      )}
-
       {report && (
         <>
           <section className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
               <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">Overall score</p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900">
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">
                 {report.overall ?? '–'}
               </p>
             </div>
@@ -73,10 +68,26 @@ export function ResultsPage() {
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">Modules used</p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900">
+              <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">Modules scored</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">
                 {report.modules_used} / 3
               </p>
+            </div>
+          </section>
+
+          <section className="flex flex-col gap-3">
+            <h3 className="text-sm font-semibold tracking-wide text-slate-700 uppercase">
+              Baseline progress per module
+            </h3>
+            <div className="grid gap-4 lg:grid-cols-3">
+              {MODULE_ORDER.map((mod) => (
+                <BaselineProgressCard
+                  key={mod}
+                  module={mod}
+                  items={report.history.filter((item) => item.module === mod)}
+                  showFeatures={false}
+                />
+              ))}
             </div>
           </section>
 
@@ -95,7 +106,7 @@ export function ResultsPage() {
 
           {report.history.length === 0 ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-              No sessions recorded yet for this participant ID.
+              No accepted sessions recorded yet for this participant ID.
             </section>
           ) : (
             MODULE_ORDER.map((mod) => {
@@ -115,11 +126,12 @@ export function ResultsPage() {
               return (
                 <section
                   key={mod}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                  className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-base font-semibold text-slate-900">
-                      {MODULE_LABELS[mod]} ({items.length} {items.length === 1 ? 'session' : 'sessions'})
+                      {MODULE_LABELS[mod]} ({items.length}{' '}
+                      {items.length === 1 ? 'session' : 'sessions'})
                     </h3>
                     <span
                       className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${getStatusBadgeClass(latest.status)}`}
@@ -129,12 +141,15 @@ export function ResultsPage() {
                   </div>
 
                   {latest.persistent.length > 0 && (
-                    <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                       Persistent in 2 sessions: {latest.persistent.map(formatFeatureName).join(', ')}
                     </div>
                   )}
 
-                  <div className="mt-4 grid gap-6 lg:grid-cols-2">
+                  {/* Shows measured features even while baseline is building (sessions 1-5) */}
+                  <BaselineProgressCard module={mod} items={items} showFeatures />
+
+                  <div className="grid gap-6 lg:grid-cols-2">
                     <div>
                       <h4 className="mb-2 text-sm font-medium text-slate-700">Score by session</h4>
                       <div className="h-56 w-full">
@@ -149,9 +164,9 @@ export function ResultsPage() {
                             <Line
                               type="monotone"
                               dataKey="score"
-                              stroke="#0b6e69"
+                              stroke="#1e3a5f"
                               strokeWidth={2.5}
-                              dot={{ r: 4, fill: '#0b6e69' }}
+                              dot={{ r: 4, fill: '#1e3a5f' }}
                             />
                           </LineChart>
                         </ResponsiveContainer>
@@ -183,7 +198,7 @@ export function ResultsPage() {
                                 tick={{ fontSize: 11 }}
                               />
                               <Tooltip />
-                              <Bar dataKey="share_pct" fill="#0b6e69" radius={[0, 4, 4, 0]} />
+                              <Bar dataKey="share_pct" fill="#1e3a5f" radius={[0, 4, 4, 0]} />
                             </BarChart>
                           </ResponsiveContainer>
                         </div>
@@ -192,7 +207,7 @@ export function ResultsPage() {
                   </div>
 
                   {latest.why.length > 0 && (
-                    <div className="mt-4 overflow-x-auto">
+                    <div className="overflow-x-auto">
                       <table className="w-full min-w-[520px] border-collapse text-left text-sm">
                         <thead>
                           <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 uppercase">

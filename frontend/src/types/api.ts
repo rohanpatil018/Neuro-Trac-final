@@ -53,3 +53,36 @@ export interface ReportResponse {
 export interface DeleteResponse {
   deleted: string
 }
+
+export interface QualityLogItem {
+  id: number
+  pid: string
+  module: ModuleName
+  version: string
+  ts: number
+  ok: boolean
+  reasons: string[]
+}
+
+export interface QualityReportResponse {
+  participant: string
+  total: int_or_num
+  accepted: int_or_num
+  rejected: int_or_num
+  items: QualityLogItem[]
+}
+
+type int_or_num = number
+
+export interface ParticipantSummaryItem {
+  participant_id: string
+  session_count: number
+  accepted_count: number
+  rejected_count: number
+  modules_present: ModuleName[]
+  latest_ts: number | null
+}
+
+export interface ParticipantsResponse {
+  participants: ParticipantSummaryItem[]
+}

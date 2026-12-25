@@ -1,13 +1,23 @@
 import json
 from collections.abc import Sequence
+from typing import cast
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from backend.core.baseline import label
 from backend.database import get_db
-from backend.models import ConsentRecord, SessionRecord, User
-from backend.schemas import DeleteResponse, HistoryItem, ReportResponse
-from backend.security import get_current_user
+from backend.models import ConsentRecord, QualityLog, SessionRecord, User
+from backend.schemas import (
+    DeleteResponse,
+    HistoryItem,
+    ModuleName,
+    ParticipantSummaryItem,
+    ParticipantsResponse,
+    QualityLogItem,
+    QualityReportResponse,
+    ReportResponse,
+)
+from backend.security import get_current_user, require_role
 from backend.storage import delete_artifact
 from backend.xai.explain import plain
 
@@ -18,10 +28,66 @@ def _check_access(db: Session, user: User, pid: str) -> Sequence[SessionRecord]:
     rows = db.scalars(
         select(SessionRecord).where(SessionRecord.pid == pid).order_by(SessionRecord.id)
     ).all()
-    if user.role != "researcher" and rows:
-        if user.id not in {row.created_by_user_id for row in rows}:
+    if user.role != "researcher":
+        session_owners = {row.created_by_user_id for row in rows}
+        quality_owners = set(
+            db.scalars(select(QualityLog.created_by_user_id).where(QualityLog.pid == pid)).all()
+        )
+        all_owners = session_owners | quality_owners
+        if all_owners and user.id not in all_owners:
             raise HTTPException(403, "You do not have access to this participant ID")
     return rows
+
+
+@router.get("/participants", response_model=ParticipantsResponse)
+def list_participants(
+    _user: User = Depends(require_role("researcher")),
+    db: Session = Depends(get_db),
+) -> ParticipantsResponse:
+    sessions = db.scalars(select(SessionRecord)).all()
+    quality_rows = db.scalars(select(QualityLog)).all()
+
+    summary: dict[str, dict] = {}
+
+    def _slot(pid: str) -> dict:
+        if pid not in summary:
+            summary[pid] = {
+                "session_count": 0,
+                "accepted_count": 0,
+                "rejected_count": 0,
+                "modules": set(),
+                "latest_ts": None,
+            }
+        return summary[pid]
+
+    for row in sessions:
+        slot = _slot(row.pid)
+        slot["session_count"] += 1
+        slot["modules"].add(row.module)
+        if slot["latest_ts"] is None or row.ts > slot["latest_ts"]:
+            slot["latest_ts"] = row.ts
+
+    for row in quality_rows:
+        slot = _slot(row.pid)
+        if row.ok:
+            slot["accepted_count"] += 1
+        else:
+            slot["rejected_count"] += 1
+        if slot["latest_ts"] is None or row.ts > slot["latest_ts"]:
+            slot["latest_ts"] = row.ts
+
+    items = [
+        ParticipantSummaryItem(
+            participant_id=pid,
+            session_count=data["session_count"],
+            accepted_count=data["accepted_count"],
+            rejected_count=data["rejected_count"],
+            modules_present=sorted(cast(set[ModuleName], data["modules"])),
+            latest_ts=data["latest_ts"],
+        )
+        for pid, data in sorted(summary.items())
+    ]
+    return ParticipantsResponse(participants=items)
 
 
 @router.get("/report/{pid}", response_model=ReportResponse)
@@ -55,6 +121,39 @@ def get_report(
     )
 
 
+@router.get("/quality/{pid}", response_model=QualityReportResponse)
+def get_quality_report(
+    pid: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QualityReportResponse:
+    _check_access(db, user, pid)
+    rows = db.scalars(
+        select(QualityLog).where(QualityLog.pid == pid).order_by(QualityLog.id.desc())
+    ).all()
+    items = [
+        QualityLogItem(
+            id=row.id,
+            pid=row.pid,
+            module=cast(ModuleName, row.module),
+            version=row.version,
+            ts=row.ts,
+            ok=row.ok,
+            reasons=json.loads(row.reasons_json),
+        )
+        for row in rows
+    ]
+    accepted = sum(1 for item in items if item.ok)
+    rejected = len(items) - accepted
+    return QualityReportResponse(
+        participant=pid,
+        total=len(items),
+        accepted=accepted,
+        rejected=rejected,
+        items=items,
+    )
+
+
 @router.delete("/participant/{pid}", response_model=DeleteResponse)
 def delete_participant(
     pid: str,
@@ -65,6 +164,7 @@ def delete_participant(
     for row in rows:
         delete_artifact(row.artifact_path)
     db.execute(delete(SessionRecord).where(SessionRecord.pid == pid))
+    db.execute(delete(QualityLog).where(QualityLog.pid == pid))
     db.execute(delete(ConsentRecord).where(ConsentRecord.participant_id == pid))
     db.commit()
     return DeleteResponse(deleted=pid)

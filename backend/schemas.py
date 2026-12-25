@@ -54,6 +54,37 @@ class DeleteResponse(BaseModel):
     deleted: str
 
 
+class QualityLogItem(BaseModel):
+    id: int
+    pid: str
+    module: ModuleName
+    version: str
+    ts: float
+    ok: bool
+    reasons: list[str] = Field(default_factory=list)
+
+
+class QualityReportResponse(BaseModel):
+    participant: str
+    total: int
+    accepted: int
+    rejected: int
+    items: list[QualityLogItem]
+
+
+class ParticipantSummaryItem(BaseModel):
+    participant_id: str
+    session_count: int
+    accepted_count: int
+    rejected_count: int
+    modules_present: list[ModuleName]
+    latest_ts: float | None
+
+
+class ParticipantsResponse(BaseModel):
+    participants: list[ParticipantSummaryItem]
+
+
 class TypingRequest(BaseModel):
     participant: str
     consent: bool

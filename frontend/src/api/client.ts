@@ -1,5 +1,7 @@
 import type {
   DeleteResponse,
+  ParticipantsResponse,
+  QualityReportResponse,
   ReportResponse,
   Role,
   SessionResult,
@@ -9,6 +11,7 @@ import type {
 } from '../types/api'
 import { getMe, login, register } from './auth.service'
 import { submitEyes } from './eyes.service'
+import { http } from './http'
 import { deleteParticipant as removeParticipant } from './participants.service'
 import { fetchReport as getReport } from './reports.service'
 import { submitSpeech } from './speech.service'
@@ -71,4 +74,22 @@ export async function deleteParticipant(
   token: string | null,
 ): Promise<DeleteResponse> {
   return removeParticipant(participant, token)
+}
+
+export async function fetchQualityReport(
+  participant: string,
+  token: string | null,
+): Promise<QualityReportResponse> {
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+  const { data } = await http.get<QualityReportResponse>(
+    `/api/quality/${encodeURIComponent(participant)}`,
+    { headers },
+  )
+  return data
+}
+
+export async function fetchParticipants(token: string | null): Promise<ParticipantsResponse> {
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+  const { data } = await http.get<ParticipantsResponse>('/api/participants', { headers })
+  return data
 }

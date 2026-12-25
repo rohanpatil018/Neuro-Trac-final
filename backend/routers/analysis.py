@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from backend.config import MAX_UPLOAD_BYTES
 from backend.core.baseline import compare
 from backend.database import get_db
-from backend.models import ConsentRecord, SessionRecord, User
+from backend.models import ConsentRecord, QualityLog, SessionRecord, User
 from backend.modules import eyes, keystroke, speech
 from backend.schemas import SessionResultResponse, TypingRequest
 from backend.security import get_current_user
@@ -28,8 +28,14 @@ def _check_consent_and_pid(pid: str, consent: bool) -> str:
 def _check_ownership(db: Session, user: User, pid: str) -> None:
     if user.role == "researcher":
         return
-    rows = db.scalars(select(SessionRecord.created_by_user_id).where(SessionRecord.pid == pid)).all()
-    if rows and user.id not in rows:
+    session_owners = set(
+        db.scalars(select(SessionRecord.created_by_user_id).where(SessionRecord.pid == pid)).all()
+    )
+    quality_owners = set(
+        db.scalars(select(QualityLog.created_by_user_id).where(QualityLog.pid == pid)).all()
+    )
+    all_owners = session_owners | quality_owners
+    if all_owners and user.id not in all_owners:
         raise HTTPException(403, "You do not have access to this participant ID")
 
 
@@ -51,10 +57,35 @@ def _run_module(
     raw_media: bytes | None = None,
 ) -> SessionResultResponse:
     quality = output["quality"]
+    now_ts = time.time()
     if not quality["ok"]:
+        # Log only metadata and rejection reasons; never store rejected recordings.
+        db.add(
+            QualityLog(
+                pid=pid,
+                module=module_name,
+                version=output["version"],
+                ts=now_ts,
+                ok=False,
+                reasons_json=json.dumps(quality["reasons"]),
+                created_by_user_id=user.id,
+            )
+        )
+        db.commit()
         raise HTTPException(422, "; ".join(quality["reasons"]) or "Input failed quality checks")
 
     db.add(ConsentRecord(participant_id=pid, given=True, recorded_by_user_id=user.id))
+    db.add(
+        QualityLog(
+            pid=pid,
+            module=module_name,
+            version=output["version"],
+            ts=now_ts,
+            ok=True,
+            reasons_json="[]",
+            created_by_user_id=user.id,
+        )
+    )
 
     old_rows = db.scalars(
         select(SessionRecord)
@@ -76,7 +107,7 @@ def _run_module(
             pid=pid,
             module=module_name,
             version=output["version"],
-            ts=time.time(),
+            ts=now_ts,
             features_json=json.dumps(output["features"]),
             quality_json=json.dumps(quality),
             result_json=json.dumps(r),

@@ -43,3 +43,18 @@ class SessionRecord(Base):
     created_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+
+
+class QualityLog(Base):
+    __tablename__ = "quality_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pid: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    module: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.0")
+    ts: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

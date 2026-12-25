@@ -101,6 +101,9 @@ export function HistoryPage() {
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span className="text-xs font-mono text-slate-400">#{idx + 1}</span>
                       <span className="font-medium text-slate-900">{MODULE_LABELS[item.module]}</span>
+                      <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+                        {item.prompt_id ?? '—'}
+                      </span>
                       <span className="text-xs text-slate-500">{formatTimestamp(item.ts)}</span>
                       <span
                         className={`rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusBadgeClass(item.status)}`}

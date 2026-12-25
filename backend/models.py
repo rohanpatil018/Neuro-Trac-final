@@ -40,6 +40,7 @@ class SessionRecord(Base):
     )
     result_json: Mapped[str] = mapped_column(Text, nullable=False)
     artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    prompt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

@@ -7,6 +7,7 @@ import { useSessionStore } from '../store/sessionStore'
 import type { SessionResult } from '../types/api'
 import { pickSupportedVideoMimeType } from '../utils/audio'
 import { getStatusBadgeClass } from '../utils/format'
+import { EYES_PROMPT } from '../utils/prompts'
 
 const RECORD_SECONDS = 30
 
@@ -51,7 +52,7 @@ export function EyesPage() {
     }
 
     setBusy(true)
-    setFeedback('Recording eyes for 30 seconds…')
+    setFeedback(`Recording eyes for ${RECORD_SECONDS} seconds…`)
     let stream: MediaStream | null = null
     let timer: number | undefined
     try {
@@ -99,7 +100,14 @@ export function EyesPage() {
       setCountdown(null)
       setFeedback('Analysing eye video…')
       const blob = new Blob(chunks, { type: mimeType ?? 'video/webm' })
-      const data = await submitMedia('eyes', participant.trim(), consent, blob, token)
+      const data = await submitMedia(
+        'eyes',
+        participant.trim(),
+        consent,
+        blob,
+        token,
+        EYES_PROMPT.id,
+      )
       setResult(data)
       setLastResult(data)
       setFeedback(`Eyes: ${data.status}`)
@@ -128,18 +136,31 @@ export function EyesPage() {
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Eye Movement Assessment (30 s)</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Face the camera in even lighting and look naturally ahead. At least 60% of frames must pass quality checks.
+              Face the camera in even lighting. At least 60% of frames must pass quality checks.
             </p>
           </div>
         </div>
 
-        <video
-          ref={videoRef}
-          muted
-          playsInline
-          hidden
-          className="mt-4 max-h-64 w-full max-w-md rounded-lg border border-slate-200 bg-black object-cover"
-        />
+        <div className="mt-4 rounded-lg border border-navy-200 bg-navy-50/60 px-4 py-3">
+          <p className="text-xs font-medium tracking-wide text-navy-700 uppercase">
+            Task prompt <span className="font-mono text-slate-500">({EYES_PROMPT.id})</span>
+          </p>
+          <p className="mt-1 text-base font-medium text-slate-900">{EYES_PROMPT.text}</p>
+        </div>
+
+        <div className="relative mt-4 flex h-44 w-full max-w-md items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
+          <video
+            ref={videoRef}
+            muted
+            playsInline
+            hidden
+            className="h-full w-full object-cover"
+          />
+          <div
+            aria-label="Centre fixation dot"
+            className="pointer-events-none absolute h-4 w-4 rounded-full bg-rose-500 ring-4 ring-white/80"
+          />
+        </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button

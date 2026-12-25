@@ -8,11 +8,14 @@ export async function submitEyes(
   consent: boolean,
   videoBlob: Blob,
   token?: string | null,
+  promptId?: string | null,
 ): Promise<SessionResult> {
   const headers: Record<string, string> = { 'Content-Type': 'video/webm' }
   if (token) headers.Authorization = `Bearer ${token}`
+  const params: Record<string, string | boolean> = { participant, consent }
+  if (promptId) params.prompt_id = promptId
   const { data } = await http.post<SessionResult>('/api/eyes', videoBlob, {
-    params: { participant, consent },
+    params,
     headers,
   })
   return data

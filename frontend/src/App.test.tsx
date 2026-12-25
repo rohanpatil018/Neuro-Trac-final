@@ -63,6 +63,7 @@ const buildingReport: ReportResponse = {
       score: null,
       persistent: [],
       why: [],
+      prompt_id: 'typing_day',
     },
     {
       module: 'text',
@@ -75,6 +76,7 @@ const buildingReport: ReportResponse = {
       score: null,
       persistent: [],
       why: [],
+      prompt_id: 'typing_home',
     },
   ],
 }
@@ -127,6 +129,7 @@ const sampleParticipants: ParticipantsResponse = {
       rejected_count: 1,
       modules_present: ['speech', 'text'],
       latest_ts: 1700000200,
+      latest_prompt_id: 'speech_room',
     },
   ],
 }
@@ -206,20 +209,25 @@ describe('NeuroTrace frontend', () => {
     await waitFor(() => {
       expect(apiClient.submitTyping).toHaveBeenCalledTimes(1)
     })
+    expect(vi.mocked(apiClient.submitTyping).mock.calls[0][0].prompt_id).toMatch(/^typing_/)
+    expect(vi.mocked(apiClient.submitTyping).mock.calls[0][0].prompt_id).not.toBe('typing_home')
     expect(vi.mocked(apiClient.submitTyping).mock.calls[0][1]).toBe('jwt-participant')
   })
 
-  it('renders dedicated Speech and Eyes pages with baseline progress', async () => {
+  it('renders dedicated Speech (20 s) and Eyes (30 s, centre dot) pages with prompts', async () => {
     useSessionStore.setState({ token: 'jwt-participant', user: participantToken.user })
     window.history.pushState({}, '', '/speech')
     const { unmount } = render(<App />)
-    expect(await screen.findByRole('heading', { name: /speech assessment/i })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /speech assessment \(20 s\)/i })).toBeInTheDocument()
+    expect(screen.getByText(/session prompt/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /record speech/i })).toBeDisabled()
     unmount()
 
     window.history.pushState({}, '', '/eyes')
     render(<App />)
-    expect(await screen.findByRole('heading', { name: /eye movement assessment/i })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /eye movement assessment \(30 s\)/i })).toBeInTheDocument()
+    expect(screen.getByLabelText(/centre fixation dot/i)).toBeInTheDocument()
+    expect(screen.getByText(/eyes_center_dot/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /record eyes/i })).toBeDisabled()
   })
 
@@ -253,6 +261,7 @@ describe('NeuroTrace frontend', () => {
     render(<App />)
 
     expect(await screen.findByText('P009')).toBeInTheDocument()
+    expect(screen.getByText('speech_room')).toBeInTheDocument()
     expect(screen.getByText('62.0%')).toBeInTheDocument()
     expect(screen.getByText('+0.31')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^results$/i }))
@@ -295,6 +304,8 @@ describe('NeuroTrace frontend', () => {
     render(<App />)
 
     expect(await screen.findByText(/Sessions \(2\)/i)).toBeInTheDocument()
+    expect(screen.getByText('typing_day')).toBeInTheDocument()
+    expect(screen.getByText('typing_home')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^speech$/i }))
     expect(screen.getByText(/Sessions \(0\)/i)).toBeInTheDocument()
 

@@ -134,6 +134,7 @@ export function ResearcherPage() {
                   <th className="px-3 py-2">Accepted</th>
                   <th className="px-3 py-2">Rejected</th>
                   <th className="px-3 py-2">Modules</th>
+                  <th className="px-3 py-2">Latest prompt</th>
                   <th className="px-3 py-2">Last activity</th>
                   <th className="py-2 pl-3 text-right">Inspect</th>
                 </tr>
@@ -163,6 +164,9 @@ export function ResearcherPage() {
                         {item.modules_present.length > 0
                           ? item.modules_present.map((m) => MODULE_LABELS[m]).join(', ')
                           : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-xs text-slate-600">
+                        {item.latest_prompt_id ?? '—'}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-500">
                         {item.latest_ts ? formatTimestamp(item.latest_ts) : '—'}

@@ -8,11 +8,14 @@ export async function submitSpeech(
   consent: boolean,
   audioWav: ArrayBuffer,
   token?: string | null,
+  promptId?: string | null,
 ): Promise<SessionResult> {
   const headers: Record<string, string> = { 'Content-Type': 'audio/wav' }
   if (token) headers.Authorization = `Bearer ${token}`
+  const params: Record<string, string | boolean> = { participant, consent }
+  if (promptId) params.prompt_id = promptId
   const { data } = await http.post<SessionResult>('/api/speech', audioWav, {
-    params: { participant, consent },
+    params,
     headers,
   })
   return data

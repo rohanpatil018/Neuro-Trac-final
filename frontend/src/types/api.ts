@@ -10,6 +10,7 @@ export interface TypingPayload {
   text: string
   keys: KeystrokeEvent[]
   seconds: number
+  prompt_id?: string | null
 }
 
 export interface AttributionItem {
@@ -36,6 +37,7 @@ export interface SessionResult {
   score: number | null
   persistent: string[]
   why: AttributionItem[]
+  prompt_id?: string | null
 }
 
 export interface HistoryItem extends SessionResult {
@@ -81,6 +83,7 @@ export interface ParticipantSummaryItem {
   rejected_count: number
   modules_present: ModuleName[]
   latest_ts: number | null
+  latest_prompt_id?: string | null
 }
 
 export interface ParticipantsResponse {

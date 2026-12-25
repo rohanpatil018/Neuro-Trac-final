@@ -71,13 +71,12 @@ def register_and_auth(c: TestClient, email: str, role: str = "participant", invi
     return {"Authorization": f"Bearer {token}"}
 
 
-def typing(c: TestClient, headers: dict, hold, participant="a", consent=True, step=200, count=300):
+def typing(c: TestClient, headers: dict, hold, participant="a", consent=True, step=200, count=300, prompt_id=None):
     k = [[i * step, i * step + hold + random.uniform(-5, 5), 0] for i in range(count)]
-    return c.post(
-        "/api/text",
-        headers=headers,
-        json={"participant": participant, "consent": consent, "text": SAMPLE_TEXT, "keys": k, "seconds": 60},
-    )
+    body = {"participant": participant, "consent": consent, "text": SAMPLE_TEXT, "keys": k, "seconds": 60}
+    if prompt_id is not None:
+        body["prompt_id"] = prompt_id
+    return c.post("/api/text", headers=headers, json=body)
 
 
 def wav(sec, channels=1, sampwidth=2):
@@ -320,9 +319,44 @@ def test_alembic_migrates_legacy_s_table():
         assert len(rows) == 1
         assert json.loads(rows[0].features_json)["hold_median_ms"] == 110.0
         assert rows[0].version == "0.1.0"
+        assert rows[0].prompt_id is None
         assert json.loads(rows[0].quality_json)["ok"] is True
-        # Ensure 0002_add_quality_logs migration ran as well
+        # Ensure 0002_add_quality_logs and 0003_add_prompt_id migrations ran
         assert db.scalars(select(QualityLog)).all() == []
+
+
+def test_prompt_id_persisted_and_returned():
+    from backend.modules import eyes as eyes_mod
+
+    c, _ = make_client()
+    p1 = register_and_auth(c, "pr_p@example.org", "participant")
+    res = register_and_auth(c, "pr_r@example.org", "researcher", invite_code="invite-123")
+
+    t = typing(c, p1, 100, participant="pr1", prompt_id="typing_day")
+    assert t.status_code == 200 and t.json()["prompt_id"] == "typing_day"
+
+    s = c.post("/api/speech?participant=pr1&consent=true&prompt_id=speech_room", headers=p1, content=wav(16))
+    assert s.status_code == 200 and s.json()["prompt_id"] == "speech_room"
+
+    orig_extract = eyes_mod.extract
+    eyes_mod.extract = lambda _data: {
+        "module": "eyes",
+        "version": eyes_mod.VERSION,
+        "features": {"blink_rate_per_min": 16.0, "blink_duration_ms": 150.0, "eye_openness": 0.28, "center_gaze_pct": 85.0},
+        "quality": {"ok": True, "reasons": []},
+    }
+    try:
+        e = c.post("/api/eyes?participant=pr1&consent=true&prompt_id=eyes_center_dot", headers=p1, content=b"stub")
+        assert e.status_code == 200 and e.json()["prompt_id"] == "eyes_center_dot"
+    finally:
+        eyes_mod.extract = orig_extract
+
+    rep = c.get("/api/report/pr1", headers=p1).json()
+    assert [h["prompt_id"] for h in rep["history"]] == ["typing_day", "speech_room", "eyes_center_dot"]
+
+    plist = c.get("/api/participants", headers=res).json()["participants"]
+    row = next(item for item in plist if item["participant_id"] == "pr1")
+    assert row["latest_prompt_id"] == "eyes_center_dot"
 
 
 def test_login_rate_limit():
@@ -555,6 +589,7 @@ if __name__ == "__main__":
     test_index_served_from_other_cwd()
     test_streaming_upload_limit()
     test_alembic_migrates_legacy_s_table()
+    test_prompt_id_persisted_and_returned()
     test_login_rate_limit()
     test_experimental_model_unavailable_and_available()
     test_json_logistic_inference_math()

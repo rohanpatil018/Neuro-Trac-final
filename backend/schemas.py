@@ -36,6 +36,7 @@ class SessionResultResponse(BaseModel):
     score: float | None
     persistent: list[str] = Field(default_factory=list)
     why: list[AttributionItem] = Field(default_factory=list)
+    prompt_id: str | None = None
 
 
 class HistoryItem(SessionResultResponse):
@@ -79,6 +80,7 @@ class ParticipantSummaryItem(BaseModel):
     rejected_count: int
     modules_present: list[ModuleName]
     latest_ts: float | None
+    latest_prompt_id: str | None = None
 
 
 class ParticipantsResponse(BaseModel):
@@ -117,6 +119,7 @@ class TypingRequest(BaseModel):
     text: str
     keys: list[tuple[float, float, int]]
     seconds: float
+    prompt_id: str | None = None
 
 
 class RegisterRequest(BaseModel):

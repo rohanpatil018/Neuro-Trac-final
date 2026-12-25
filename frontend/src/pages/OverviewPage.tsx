@@ -16,7 +16,7 @@ const MODULES: {
     key: 'speech',
     to: '/speech',
     title: 'Speech Assessment',
-    description: '30 s mono 16-bit PCM WAV recording (pitch, pause ratio, loudness variation).',
+    description: '20 s mono 16-bit PCM WAV recording (pitch, pause ratio, loudness variation).',
     icon: Mic,
   },
   {

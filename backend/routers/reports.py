@@ -62,6 +62,8 @@ def list_participants(
                 "rejected_count": 0,
                 "modules": set(),
                 "latest_ts": None,
+                "latest_session_ts": None,
+                "latest_prompt_id": None,
             }
         return summary[pid]
 
@@ -71,6 +73,9 @@ def list_participants(
         slot["modules"].add(row.module)
         if slot["latest_ts"] is None or row.ts > slot["latest_ts"]:
             slot["latest_ts"] = row.ts
+        if slot["latest_session_ts"] is None or row.ts >= slot["latest_session_ts"]:
+            slot["latest_session_ts"] = row.ts
+            slot["latest_prompt_id"] = row.prompt_id
 
     for row in quality_rows:
         slot = _slot(row.pid)
@@ -89,6 +94,7 @@ def list_participants(
             rejected_count=data["rejected_count"],
             modules_present=sorted(cast(set[ModuleName], data["modules"])),
             latest_ts=data["latest_ts"],
+            latest_prompt_id=data["latest_prompt_id"],
         )
         for pid, data in sorted(summary.items())
     ]
@@ -109,6 +115,7 @@ def get_report(
                 "module": row.module,
                 "version": row.version,
                 "ts": row.ts,
+                "prompt_id": row.prompt_id,
                 "features": json.loads(row.features_json),
                 "quality": json.loads(row.quality_json),
                 **json.loads(row.result_json),

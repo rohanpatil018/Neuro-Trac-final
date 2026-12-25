@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Mic } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { extractErrorMessage, submitMedia } from '../api/client'
@@ -7,8 +7,9 @@ import { useSessionStore } from '../store/sessionStore'
 import type { SessionResult } from '../types/api'
 import { recordSpeechWav } from '../utils/audio'
 import { getStatusBadgeClass } from '../utils/format'
+import { pickNextPrompt, type PromptItem } from '../utils/prompts'
 
-const RECORD_SECONDS = 30
+const RECORD_SECONDS = 20
 
 export function SpeechPage() {
   const { token, participant, consent, report, setFeedback, setLastResult, loadReport } =
@@ -16,6 +17,8 @@ export function SpeechPage() {
   const [busy, setBusy] = useState(false)
   const [countdown, setCountdown] = useState<number | null>(null)
   const [result, setResult] = useState<SessionResult | null>(null)
+  const [prompt, setPrompt] = useState<PromptItem>(() => pickNextPrompt('speech'))
+  const syncedLastPromptRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (token && participant.trim()) {
@@ -24,6 +27,17 @@ export function SpeechPage() {
   }, [token, participant, loadReport])
 
   const moduleHistory = (report?.history ?? []).filter((item) => item.module === 'speech')
+  const lastSavedPromptId = moduleHistory.length > 0 ? moduleHistory[moduleHistory.length - 1].prompt_id ?? null : null
+
+  useEffect(() => {
+    if (lastSavedPromptId && syncedLastPromptRef.current !== lastSavedPromptId) {
+      syncedLastPromptRef.current = lastSavedPromptId
+      setPrompt((current) =>
+        current.id === lastSavedPromptId ? pickNextPrompt('speech', lastSavedPromptId) : current,
+      )
+    }
+  }, [lastSavedPromptId])
+
   const canStart = Boolean(token) && Boolean(participant.trim()) && consent && !busy
 
   async function handleRecord() {
@@ -35,15 +49,25 @@ export function SpeechPage() {
       setFeedback(null, 'Tick consent first.')
       return
     }
+    const activePrompt = prompt
     setBusy(true)
-    setFeedback('Recording speech for 30 seconds…')
+    setFeedback(`Recording speech for ${RECORD_SECONDS} seconds…`)
     try {
       const wavBuffer = await recordSpeechWav(RECORD_SECONDS, setCountdown)
       setCountdown(null)
       setFeedback('Analysing speech…')
-      const data = await submitMedia('speech', participant.trim(), consent, wavBuffer, token)
+      const data = await submitMedia(
+        'speech',
+        participant.trim(),
+        consent,
+        wavBuffer,
+        token,
+        activePrompt.id,
+      )
       setResult(data)
       setLastResult(data)
+      setPrompt(pickNextPrompt('speech', activePrompt.id))
+      syncedLastPromptRef.current = activePrompt.id
       setFeedback(`Speech: ${data.status}`)
       await loadReport()
     } catch (err) {
@@ -62,11 +86,18 @@ export function SpeechPage() {
             <Mic className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">Speech Assessment (30 s)</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Speech Assessment (20 s)</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Speak naturally in a quiet room — describe the room around you. Audio is captured as mono 16-bit PCM WAV.
+              Speak naturally in a quiet room. Audio is captured as mono 16-bit PCM WAV.
             </p>
           </div>
+        </div>
+
+        <div className="mt-4 rounded-lg border border-navy-200 bg-navy-50/60 px-4 py-3">
+          <p className="text-xs font-medium tracking-wide text-navy-700 uppercase">
+            Session prompt <span className="font-mono text-slate-500">({prompt.id})</span>
+          </p>
+          <p className="mt-1 text-base font-medium text-slate-900">{prompt.text}</p>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">

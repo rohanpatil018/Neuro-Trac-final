@@ -55,15 +55,16 @@ export async function submitMedia(
   consent: boolean,
   body: ArrayBuffer | Blob,
   token: string | null,
+  promptId?: string | null,
 ): Promise<SessionResult> {
   if (module === 'speech') {
     if (body instanceof Blob) {
-      return submitSpeech(participant, consent, await body.arrayBuffer(), token)
+      return submitSpeech(participant, consent, await body.arrayBuffer(), token, promptId)
     }
-    return submitSpeech(participant, consent, body, token)
+    return submitSpeech(participant, consent, body, token, promptId)
   }
   const blob = body instanceof Blob ? body : new Blob([body], { type: 'video/webm' })
-  return submitEyes(participant, consent, blob, token)
+  return submitEyes(participant, consent, blob, token, promptId)
 }
 
 export async function fetchReport(participant: string, token: string | null): Promise<ReportResponse> {

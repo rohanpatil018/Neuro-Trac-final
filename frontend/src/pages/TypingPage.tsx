@@ -7,6 +7,7 @@ import { useSessionStore } from '../store/sessionStore'
 import type { SessionResult } from '../types/api'
 import { getStatusBadgeClass } from '../utils/format'
 import { countWords, KeystrokeRecorder } from '../utils/keystroke'
+import { pickNextPrompt, type PromptItem } from '../utils/prompts'
 
 export function TypingPage() {
   const { token, participant, consent, report, setFeedback, setLastResult, loadReport } =
@@ -15,7 +16,9 @@ export function TypingPage() {
   const [typedText, setTypedText] = useState('')
   const [keyCount, setKeyCount] = useState(0)
   const [result, setResult] = useState<SessionResult | null>(null)
+  const [prompt, setPrompt] = useState<PromptItem>(() => pickNextPrompt('text'))
   const recorderRef = useRef<KeystrokeRecorder>(new KeystrokeRecorder())
+  const syncedLastPromptRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (token && participant.trim()) {
@@ -25,6 +28,17 @@ export function TypingPage() {
 
   const wordCount = countWords(typedText)
   const moduleHistory = (report?.history ?? []).filter((item) => item.module === 'text')
+  const lastSavedPromptId = moduleHistory.length > 0 ? moduleHistory[moduleHistory.length - 1].prompt_id ?? null : null
+
+  useEffect(() => {
+    if (lastSavedPromptId && syncedLastPromptRef.current !== lastSavedPromptId) {
+      syncedLastPromptRef.current = lastSavedPromptId
+      setPrompt((current) =>
+        current.id === lastSavedPromptId ? pickNextPrompt('text', lastSavedPromptId) : current,
+      )
+    }
+  }, [lastSavedPromptId])
+
   const canStart = Boolean(token) && Boolean(participant.trim()) && consent && !busy
 
   async function handleSubmit() {
@@ -36,6 +50,7 @@ export function TypingPage() {
       setFeedback(null, 'Tick consent first.')
       return
     }
+    const activePrompt = prompt
     setBusy(true)
     setFeedback('Analysing typing…')
     try {
@@ -48,6 +63,7 @@ export function TypingPage() {
           text: typedText,
           keys,
           seconds,
+          prompt_id: activePrompt.id,
         },
         token,
       )
@@ -56,6 +72,8 @@ export function TypingPage() {
       setTypedText('')
       recorderRef.current.reset()
       setKeyCount(0)
+      setPrompt(pickNextPrompt('text', activePrompt.id))
+      syncedLastPromptRef.current = activePrompt.id
       setFeedback(`Typing: ${data.status}`)
       await loadReport()
     } catch (err) {
@@ -82,7 +100,7 @@ export function TypingPage() {
             <div>
               <h2 className="text-lg font-semibold text-slate-900">Typing Assessment</h2>
               <p className="mt-1 text-sm text-slate-600">
-                Describe your day (at least 50 words and 200 key events). Pasting is disabled.
+                Type at least 50 words and 200 key events. Pasting is disabled.
               </p>
             </div>
           </div>
@@ -109,11 +127,18 @@ export function TypingPage() {
           </div>
         </div>
 
+        <div className="mt-4 rounded-lg border border-navy-200 bg-navy-50/60 px-4 py-3">
+          <p className="text-xs font-medium tracking-wide text-navy-700 uppercase">
+            Session prompt <span className="font-mono text-slate-500">({prompt.id})</span>
+          </p>
+          <p className="mt-1 text-base font-medium text-slate-900">{prompt.text}</p>
+        </div>
+
         <textarea
           rows={6}
           value={typedText}
           aria-label="Describe your day, 50 words or more"
-          placeholder="Describe your day (50+ words)…"
+          placeholder={`${prompt.text} (50+ words)…`}
           onPaste={(e) => e.preventDefault()}
           onChange={(e) => setTypedText(e.target.value)}
           onKeyDown={(e) => {

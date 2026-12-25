@@ -55,6 +55,7 @@ def _run_module(
     module_name: str,
     output: dict,
     raw_media: bytes | None = None,
+    prompt_id: str | None = None,
 ) -> SessionResultResponse:
     quality = output["quality"]
     now_ts = time.time()
@@ -101,6 +102,7 @@ def _run_module(
     r["persistent"] = [k for k, v in r["z"].items() if abs(v) >= 2 and abs(prev.get(k, 0)) >= 2]
     r["why"] = attribute(output["features"], good_hist, r["z"]) if r["z"] else []
 
+    clean_prompt_id = (prompt_id or "").strip()[:64] or None
     artifact_path = save_media_artifact(module_name, raw_media) if raw_media is not None else None
     db.add(
         SessionRecord(
@@ -112,6 +114,7 @@ def _run_module(
             quality_json=json.dumps(quality),
             result_json=json.dumps(r),
             artifact_path=artifact_path,
+            prompt_id=clean_prompt_id,
             created_by_user_id=user.id,
         )
     )
@@ -122,6 +125,7 @@ def _run_module(
         version=output["version"],
         features=output["features"],
         quality=quality,
+        prompt_id=clean_prompt_id,
         **r,
     )
 
@@ -135,7 +139,7 @@ def analyze_text(
     pid = _check_consent_and_pid(payload.participant, payload.consent)
     _check_ownership(db, user, pid)
     output = keystroke.extract(payload.text, payload.keys, payload.seconds)
-    return _run_module(db, user, pid, "text", output)
+    return _run_module(db, user, pid, "text", output, prompt_id=payload.prompt_id)
 
 
 @router.post("/{module}", response_model=SessionResultResponse)
@@ -144,6 +148,7 @@ async def analyze_media(
     participant: str,
     consent: bool,
     request: Request,
+    prompt_id: str | None = None,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SessionResultResponse:
@@ -154,4 +159,4 @@ async def analyze_media(
     _check_ownership(db, user, pid)
     data = await _read_body_limited(request)
     output = fn(data)
-    return _run_module(db, user, pid, module, output, raw_media=data)
+    return _run_module(db, user, pid, module, output, raw_media=data, prompt_id=prompt_id)

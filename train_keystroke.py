@@ -6,6 +6,7 @@ Usage:
 from __future__ import annotations
 
 import csv
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -211,12 +212,60 @@ def evaluate_nested_cv(
     return results, best_name
 
 
+def export_logistic_json(
+    out_path: Path,
+    pipeline: Pipeline,
+    best_params: dict[str, Any],
+    lr_summary: dict[str, Any],
+    stats: dict[str, Any],
+) -> None:
+    """Export fitted StandardScaler + LogisticRegression pipeline as plain JSON for pure-NumPy inference."""
+    scaler = pipeline.named_steps["scaler"]
+    clf = pipeline.named_steps["clf"]
+    payload = {
+        "model_name": "LogisticRegression",
+        "experimental": True,
+        "feature_names": NAMES,
+        "scaler_mean": [float(v) for v in scaler.mean_],
+        "scaler_scale": [float(v) for v in scaler.scale_],
+        "coefficients": [float(v) for v in clf.coef_[0]],
+        "intercept": float(clf.intercept_[0]),
+        "best_params": best_params,
+        "contribution_method": "linear_log_odds",
+        "contribution_note": (
+            "Linear feature contributions in log-odds (coef * scaled_x). "
+            "These are NOT exact SHAP values."
+        ),
+        "nested_cv_metrics": {
+            "auc_mean": lr_summary["auc_mean"],
+            "auc_std": lr_summary["auc_std"],
+            "auc_min": lr_summary["auc_min"],
+            "auc_max": lr_summary["auc_max"],
+            "sensitivity_mean": lr_summary["sensitivity_mean"],
+            "sensitivity_std": lr_summary["sensitivity_std"],
+            "specificity_mean": lr_summary["specificity_mean"],
+            "specificity_std": lr_summary["specificity_std"],
+            "f1_mean": lr_summary["f1_mean"],
+            "f1_std": lr_summary["f1_std"],
+            "pooled_oof_auc": lr_summary["pooled"]["auc"],
+        },
+        "dataset": {
+            "recordings": stats["recordings"],
+            "people": stats["people"],
+            "positive_recordings": stats["positive_recordings"],
+            "negative_recordings": stats["negative_recordings"],
+        },
+    }
+    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def write_report(
     report_path: Path,
     stats: dict[str, Any],
     results: dict[str, dict[str, Any]],
     best_name: str,
     final_params: dict[str, Any],
+    lr_final_params: dict[str, Any],
 ) -> None:
     lines = [
         "# Keystroke Model Report (Experimental)",
@@ -271,6 +320,29 @@ def write_report(
             f"| {idx} | {fm['auc']:.3f} | {fm['sensitivity']:.3f} | {fm['specificity']:.3f} | {fm['f1']:.3f} |"
         )
 
+    lr_s = results["LogisticRegression"]
+    lines.extend([
+        "",
+        "## Exported pure-NumPy inference artifact: `keystroke_model.json` (`LogisticRegression`)",
+        f"- **Note:** `LogisticRegression` is exported as JSON for dependency-free NumPy inference only. "
+        f"It is **not** presented as the highest-performing model; `{best_name}` remains the selected experimental model by mean nested-CV ROC AUC.",
+        f"- **Final refit inner-CV hyperparameters:** `{lr_final_params}`",
+        f"- **Nested-CV ROC AUC:** {lr_s['auc_mean']:.3f} ± {lr_s['auc_std']:.3f} (range {lr_s['auc_min']:.3f}–{lr_s['auc_max']:.3f}, pooled OOF {lr_s['pooled']['auc']:.3f})",
+        f"- **Sensitivity:** {lr_s['sensitivity_mean']:.3f} ± {lr_s['sensitivity_std']:.3f}",
+        f"- **Specificity:** {lr_s['specificity_mean']:.3f} ± {lr_s['specificity_std']:.3f}",
+        f"- **F1:** {lr_s['f1_mean']:.3f} ± {lr_s['f1_std']:.3f}",
+        "- **Feature attribution method:** linear contributions in log-odds (`coef * scaled_x`). These are **not** exact SHAP values.",
+        "",
+        "### `LogisticRegression` outer fold breakdown",
+        "",
+        "| Fold | AUC | Sensitivity | Specificity | F1 |",
+        "|---:|---:|---:|---:|---:|",
+    ])
+    for idx, fm in enumerate(lr_s["folds"], start=1):
+        lines.append(
+            f"| {idx} | {fm['auc']:.3f} | {fm['sensitivity']:.3f} | {fm['specificity']:.3f} | {fm['f1']:.3f} |"
+        )
+
     lines.extend([
         "",
         "## Limitations & honesty notes",
@@ -295,8 +367,9 @@ def main() -> None:
     results, best_name = evaluate_nested_cv(X, y, g)
     print(f"Selected best model: {best_name}")
 
-    # Final refit using inner CV over the full dataset
-    estimator, param_grid = build_candidates()[best_name]
+    # Final refit of best-performing model using inner CV over the full dataset
+    candidates = build_candidates()
+    estimator, param_grid = candidates[best_name]
     inner_cv = StratifiedGroupKFold(n_splits=INNER_SPLITS, shuffle=True, random_state=RANDOM_STATE)
     final_search = GridSearchCV(
         estimator=estimator,
@@ -308,6 +381,23 @@ def main() -> None:
     )
     final_search.fit(X, y, groups=g)
     best_model = final_search.best_estimator_
+
+    # Also finalize the LogisticRegression pipeline for pure-NumPy JSON inference export
+    if best_name == "LogisticRegression":
+        lr_search = final_search
+    else:
+        lr_est, lr_grid = candidates["LogisticRegression"]
+        lr_cv = StratifiedGroupKFold(n_splits=INNER_SPLITS, shuffle=True, random_state=RANDOM_STATE)
+        lr_search = GridSearchCV(
+            estimator=lr_est,
+            param_grid=lr_grid,
+            scoring="roc_auc",
+            cv=lr_cv,
+            n_jobs=1,
+            refit=True,
+        )
+        lr_search.fit(X, y, groups=g)
+    lr_pipeline: Pipeline = lr_search.best_estimator_
 
     # Compact synthetic centroid background (no raw participant rows stored) for SHAP
     n_bg = min(20, len(X))
@@ -337,8 +427,22 @@ def main() -> None:
         "dataset": stats,
     }
     joblib.dump(artifact, "keystroke_model.joblib")
-    write_report(Path("MODEL_REPORT.md"), stats, results, best_name, final_search.best_params_)
-    print("Saved keystroke_model.joblib and MODEL_REPORT.md")
+    export_logistic_json(
+        Path("keystroke_model.json"),
+        lr_pipeline,
+        lr_search.best_params_,
+        results["LogisticRegression"],
+        stats,
+    )
+    write_report(
+        Path("MODEL_REPORT.md"),
+        stats,
+        results,
+        best_name,
+        final_search.best_params_,
+        lr_search.best_params_,
+    )
+    print("Saved keystroke_model.joblib, keystroke_model.json, and MODEL_REPORT.md")
 
 
 if __name__ == "__main__":

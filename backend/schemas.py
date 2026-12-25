@@ -100,6 +100,13 @@ class ExperimentalModelResponse(BaseModel):
     reason: str | None = None
     model_name: str | None = None
     probability: float | None = None
+    intercept: float | None = None
+    logit: float | None = None
+    contribution_method: str = "linear_log_odds"
+    contribution_note: str = (
+        "Linear feature contributions in log-odds (coef * scaled_x). "
+        "These are NOT exact SHAP values."
+    )
     shap: list[ExperimentalShapItem] = Field(default_factory=list)
     note: str
 

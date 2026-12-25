@@ -102,6 +102,10 @@ export interface ExperimentalModelResponse {
   reason: string | null
   model_name: string | null
   probability: number | null
+  intercept?: number | null
+  logit?: number | null
+  contribution_method?: string
+  contribution_note?: string
   shap: ExperimentalShapItem[]
   note: string
 }

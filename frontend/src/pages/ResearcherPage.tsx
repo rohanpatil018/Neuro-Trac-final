@@ -206,7 +206,7 @@ export function ResearcherPage() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-semibold text-slate-900">
-                Keystroke Classifier &amp; SHAP — {participant || '—'}
+                Experimental Keystroke Classifier — {participant || '—'}
               </h3>
               <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-900 uppercase">
                 experimental
@@ -253,41 +253,47 @@ export function ResearcherPage() {
             </div>
 
             {expData.shap.length > 0 && (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[440px] border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 uppercase">
-                      <th className="py-2 pr-3">Feature</th>
-                      <th className="px-3 py-2">Value</th>
-                      <th className="px-3 py-2">SHAP</th>
-                      <th className="py-2 pl-3">Direction</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {expData.shap.map((row) => (
-                      <tr key={row.feature}>
-                        <td className="py-2 pr-3 font-medium text-slate-800">
-                          {formatFeatureName(row.feature)}
-                        </td>
-                        <td className="px-3 py-2 tabular-nums">{row.value}</td>
-                        <td className="px-3 py-2 tabular-nums">
-                          {row.shap_value >= 0 ? `+${row.shap_value}` : row.shap_value}
-                        </td>
-                        <td className="py-2 pl-3 text-xs">
-                          <span
-                            className={`rounded-full border px-2 py-0.5 font-medium ${
-                              row.direction === 'increases'
-                                ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                : 'border-navy-200 bg-navy-50 text-navy-700'
-                            }`}
-                          >
-                            {row.direction}
-                          </span>
-                        </td>
+              <div className="space-y-2">
+                <p className="text-xs text-slate-600">
+                  {expData.contribution_note ??
+                    'Linear feature contributions in log-odds (coef * scaled_x). These are NOT exact SHAP values.'}
+                </p>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[440px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 uppercase">
+                        <th className="py-2 pr-3">Feature</th>
+                        <th className="px-3 py-2">Value</th>
+                        <th className="px-3 py-2">Log-odds contrib.</th>
+                        <th className="py-2 pl-3">Direction</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {expData.shap.map((row) => (
+                        <tr key={row.feature}>
+                          <td className="py-2 pr-3 font-medium text-slate-800">
+                            {formatFeatureName(row.feature)}
+                          </td>
+                          <td className="px-3 py-2 tabular-nums">{row.value}</td>
+                          <td className="px-3 py-2 tabular-nums">
+                            {row.shap_value >= 0 ? `+${row.shap_value}` : row.shap_value}
+                          </td>
+                          <td className="py-2 pl-3 text-xs">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-medium ${
+                                row.direction === 'increases'
+                                  ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                  : 'border-navy-200 bg-navy-50 text-navy-700'
+                              }`}
+                            >
+                              {row.direction}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>

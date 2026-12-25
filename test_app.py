@@ -349,7 +349,7 @@ def test_experimental_model_unavailable_and_available():
 
     # Missing model -> "not available"
     old_path = os.environ.get("KEYSTROKE_MODEL_PATH")
-    os.environ["KEYSTROKE_MODEL_PATH"] = os.path.join(tempfile.mkdtemp(), "missing.joblib")
+    os.environ["KEYSTROKE_MODEL_PATH"] = os.path.join(tempfile.mkdtemp(), "missing.json")
     try:
         r_missing = c.get("/api/researcher/experimental/exp1", headers=res)
         assert r_missing.status_code == 200
@@ -361,15 +361,97 @@ def test_experimental_model_unavailable_and_available():
         else:
             os.environ["KEYSTROKE_MODEL_PATH"] = old_path
 
-    # If trained model exists in repo, verify real probability + SHAP output
-    repo_model = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keystroke_model.joblib")
+    # If trained JSON artifact exists in repo, verify pure-NumPy probability + contributions output
+    repo_model = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keystroke_model.json")
     if os.path.isfile(repo_model):
         r_ok = c.get("/api/researcher/experimental/exp1", headers=res)
         assert r_ok.status_code == 200, r_ok.text
         body = r_ok.json()
         assert body["available"] is True and body["experimental"] is True
         assert 0.0 <= body["probability"] <= 1.0
+        assert body["contribution_method"] == "linear_log_odds"
+        assert "NOT exact SHAP values" in body["contribution_note"]
         assert len(body["shap"]) == len(keystroke.TIMING_FEATURE_NAMES)
+
+
+def test_json_logistic_inference_math():
+    import math
+    from backend.ml import predict_keystroke_experimental
+
+    names = list(keystroke.TIMING_FEATURE_NAMES)
+    fixture = {
+        "model_name": "LogisticRegression",
+        "feature_names": names,
+        "scaler_mean": [100.0, 20.0, 200.0, 50.0, 5.0, 0.05],
+        "scaler_scale": [10.0, 5.0, 40.0, 10.0, 1.0, 0.02],
+        "coefficients": [0.8, -0.4, 0.5, 0.2, -0.6, 0.3],
+        "intercept": -0.25,
+    }
+    sample_features = {
+        "hold_median_ms": 110.0,   # scaled = +1.0 -> contrib = +0.8
+        "hold_sd_ms": 15.0,        # scaled = -1.0 -> contrib = +0.4
+        "gap_median_ms": 220.0,    # scaled = +0.5 -> contrib = +0.25
+        "gap_sd_ms": 50.0,         # scaled =  0.0 -> contrib =  0.0
+        "keys_per_sec": 4.0,       # scaled = -1.0 -> contrib = +0.6
+        "backspace_rate": 0.03,    # scaled = -1.0 -> contrib = -0.3
+    }
+    expected_logit = -0.25 + (0.8 + 0.4 + 0.25 + 0.0 + 0.6 - 0.3)  # = 1.5
+    expected_prob = 1.0 / (1.0 + math.exp(-expected_logit))
+
+    tmp = tempfile.mkdtemp()
+    model_path = os.path.join(tmp, "keystroke_model.json")
+    with open(model_path, "w", encoding="utf-8") as fp:
+        json.dump(fixture, fp)
+
+    old_path = os.environ.get("KEYSTROKE_MODEL_PATH")
+    os.environ["KEYSTROKE_MODEL_PATH"] = model_path
+    try:
+        out = predict_keystroke_experimental(sample_features)
+        assert out["available"] is True and out["experimental"] is True
+        assert out["model_name"] == "LogisticRegression"
+        assert out["contribution_method"] == "linear_log_odds"
+        assert "NOT exact SHAP values" in out["contribution_note"]
+        assert abs(out["logit"] - expected_logit) < 1e-6
+        assert abs(out["probability"] - expected_prob) < 1e-6
+        by_name = {item["feature"]: item for item in out["shap"]}
+        assert set(by_name.keys()) == set(names)
+        assert abs(by_name["hold_median_ms"]["shap_value"] - 0.8) < 1e-6
+        assert by_name["hold_median_ms"]["direction"] == "increases"
+        assert abs(by_name["backspace_rate"]["shap_value"] - (-0.3)) < 1e-6
+        assert by_name["backspace_rate"]["direction"] == "decreases"
+        # Sorted by |contribution| descending
+        assert out["shap"][0]["feature"] == "hold_median_ms"
+        assert out["shap"][1]["feature"] == "keys_per_sec"
+
+        # API check: researcher-only endpoint returns matching pure-NumPy math
+        c, _ = make_client()
+        p1 = register_and_auth(c, "json_p@example.org", "participant")
+        res = register_and_auth(c, "json_r@example.org", "researcher", invite_code="invite-123")
+        typing(c, p1, 100, participant="j1")
+        assert c.get("/api/researcher/experimental/j1", headers=p1).status_code == 403
+        api_out = c.get("/api/researcher/experimental/j1", headers=res)
+        assert api_out.status_code == 200, api_out.text
+        api_body = api_out.json()
+        assert api_body["available"] is True and 0.0 <= api_body["probability"] <= 1.0
+        assert api_body["contribution_method"] == "linear_log_odds"
+        assert "NOT exact SHAP values" in api_body["contribution_note"]
+
+        # Mismatched feature ordering rejected safely
+        bad_order = dict(fixture, feature_names=list(reversed(names)))
+        with open(model_path, "w", encoding="utf-8") as fp:
+            json.dump(bad_order, fp)
+        assert predict_keystroke_experimental(sample_features)["status"] == "not available"
+
+        # Zero scaler_scale rejected safely (no divide-by-zero)
+        bad_scale = dict(fixture, scaler_scale=[0.0, 5.0, 40.0, 10.0, 1.0, 0.02])
+        with open(model_path, "w", encoding="utf-8") as fp:
+            json.dump(bad_scale, fp)
+        assert predict_keystroke_experimental(sample_features)["status"] == "not available"
+    finally:
+        if old_path is None:
+            os.environ.pop("KEYSTROKE_MODEL_PATH", None)
+        else:
+            os.environ["KEYSTROKE_MODEL_PATH"] = old_path
 
 
 def test_six_sessions_and_rejected_excluded_from_baseline():
@@ -475,6 +557,7 @@ if __name__ == "__main__":
     test_alembic_migrates_legacy_s_table()
     test_login_rate_limit()
     test_experimental_model_unavailable_and_available()
+    test_json_logistic_inference_math()
     test_six_sessions_and_rejected_excluded_from_baseline()
     test_mediapipe_receives_real_timestamps()
     print("ALL TESTS PASSED")
